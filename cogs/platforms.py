@@ -35,6 +35,23 @@ async def sync_one(adapter, user_id: int, platform: str, handle: str, since: str
     else:
         solves = await adapter.fetch_solves(handle, None)
         daily = count_by_date(solves)
+    if platform == "leetcode" and hasattr(adapter, "fetch_difficulty"):
+        existing_slugs = await asyncio.to_thread(db.get_problem_ids, user_id, platform)
+        all_slugs = set(existing_slugs)
+        all_slugs.update(str(solve["problem_id"]) for solve in solves)
+        difficulties: dict[str, str | None] = {}
+        for slug in sorted(all_slugs):
+            difficulty = await adapter.fetch_difficulty(slug)
+            difficulties[slug] = difficulty
+            for solve in solves:
+                if str(solve["problem_id"]) == slug:
+                    solve["difficulty"] = difficulty
+        await asyncio.to_thread(
+            db.update_solve_difficulties,
+            user_id,
+            platform,
+            difficulties,
+        )
     new = await asyncio.to_thread(db.upsert_solves, user_id, platform, solves)
     if daily:
         await asyncio.to_thread(db.upsert_daily, user_id, platform, daily)

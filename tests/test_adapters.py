@@ -13,16 +13,19 @@ import platforms.atcoder as ac_mod
 import platforms.codeforces as cf_mod
 import platforms.leetcode as lc_mod
 from platforms.base import PlatformError
+import db
 
 
 @pytest.fixture(autouse=True)
 def _no_throttle_and_cold_caches():
     cf_mod._last_call = 0.0
     lc_mod._last_call = 0.0
+    lc_mod._difficulty_cache.clear()
     ac_mod._last_call = 0.0
     ac_mod._models = None
     ac_mod._models_fetched_at = 0.0
     yield
+    lc_mod._difficulty_cache.clear()
     ac_mod._models = None
     ac_mod._models_fetched_at = 0.0
 
@@ -184,6 +187,8 @@ def lc_route(payload):
             return "userCalendarPlain" in q
         if payload == "recent":
             return "userRecent" in q
+        if payload == "question":
+            return "questionData" in q
         return False
     return match
 
@@ -255,10 +260,96 @@ def test_lc_recents_mapped_and_filtered(monkeypatch):
              {"titleSlug": None, "timestamp": 1760227200},
              {"titleSlug": "x", "timestamp": "bad"}]
     body = {"data": {"recentAcSubmissionList": items}}
-    patch_client(monkeypatch, [(lc_route("recent"), FakeResponse(200, body))])
+    calls = {"questions": 0}
+    def handler(method, url, kwargs):
+        if lc_route("recent")(method, url, kwargs):
+            return FakeResponse(200, body)
+        if lc_route("question")(method, url, kwargs):
+            calls["questions"] += 1
+            vars = (kwargs.get("json") or {}).get("variables") or {}
+            difficulty = "Easy" if vars.get("titleSlug") == "two-sum" else "Unknown"
+            return FakeResponse(200, {"data": {"question": {"difficulty": difficulty}}})
+        raise AssertionError("unexpected request")
+    patch_client(monkeypatch, [(lambda m, u, k: True, handler)])
     got = run(lc_mod.LeetCodeAdapter().fetch_solves("u"))
     assert len(got) == 1 and got[0]["problem_id"] == "two-sum"
-    assert got[0]["difficulty"] == "medium" and got[0]["solved_at"].startswith("2025-10-12")
+    assert got[0]["difficulty"] == "easy" and got[0]["solved_at"].startswith("2025-10-12")
+    assert calls["questions"] == 1
+
+
+def test_lc_difficulty_cache_and_null_failure(monkeypatch):
+    calls = {"two-sum": 0, "broken": 0}
+
+    def handler(method, url, kwargs):
+        slug = ((kwargs.get("json") or {}).get("variables") or {}).get("titleSlug")
+        calls[slug] = calls.get(slug, 0) + 1
+        if slug == "broken":
+            return FakeResponse(500, None, text="error")
+        return FakeResponse(200, {"data": {"question": {"difficulty": "Hard"}}})
+
+    patch_client(monkeypatch, [(lc_route("question"), handler)])
+    adapter = lc_mod.LeetCodeAdapter()
+    assert run(adapter.fetch_difficulty("two-sum")) == "hard"
+    assert run(adapter.fetch_difficulty("two-sum")) == "hard"
+    assert run(adapter.fetch_difficulty("broken")) is None
+    assert run(adapter.fetch_difficulty("broken")) is None
+    assert calls["two-sum"] == 1
+    assert calls["broken"] == 1
+
+
+def test_lc_repair_existing_rows_with_real_or_null(monkeypatch):
+    db.create_user(991, "lc-repair")
+    db.create_pending_link(991, "leetcode", "repair", "t")
+    db.set_verified(991, "leetcode")
+    db.upsert_solves(991, "leetcode", [
+        {"problem_id": "two-sum", "difficulty": "medium", "solved_at": "2026-10-12T00:00:00+00:00"},
+        {"problem_id": "broken", "difficulty": "medium", "solved_at": "2026-10-12T00:00:00+00:00"},
+    ])
+    db.update_solve_difficulties(991, "leetcode", {"two-sum": "easy", "broken": None})
+    rows = {row["problem_id"]: row for row in db.get_solves(991, "leetcode")}
+    assert rows["two-sum"]["difficulty"] == "easy"
+    assert rows["broken"]["difficulty"] == "medium"
+
+
+def test_lc_failed_lookup_new_row_uses_null():
+    db.create_user(994, "lc-new-null")
+    db.create_pending_link(994, "leetcode", "new-null", "t")
+    db.set_verified(994, "leetcode")
+    db.upsert_solves(994, "leetcode", [
+        {"problem_id": "lookup-failed", "difficulty": None, "solved_at": "2026-10-12T00:00:00+00:00"},
+    ])
+    assert db.get_solves(994, "leetcode")[0]["difficulty"] is None
+
+
+def test_lc_failed_repair_preserves_correct_existing_difficulty():
+    db.create_user(992, "lc-preserve")
+    db.create_pending_link(992, "leetcode", "preserve", "t")
+    db.set_verified(992, "leetcode")
+    db.upsert_solves(992, "leetcode", [
+        {"problem_id": "already-hard", "difficulty": "hard", "solved_at": "2026-10-12T00:00:00+00:00"},
+    ])
+    db.update_solve_difficulties(992, "leetcode", {"already-hard": None})
+    db.upsert_solves(992, "leetcode", [
+        {"problem_id": "already-hard", "difficulty": None, "solved_at": "2026-10-12T00:00:00+00:00"},
+    ])
+    row = db.get_solves(992, "leetcode")[0]
+    assert row["difficulty"] == "hard"
+
+
+def test_lc_old_row_outside_recent_window_is_repaired():
+    db.create_user(993, "lc-old-repair")
+    db.create_pending_link(993, "leetcode", "old-repair", "t")
+    db.set_verified(993, "leetcode")
+    db.upsert_solves(993, "leetcode", [
+        {"problem_id": "old-out-of-window", "difficulty": "medium", "solved_at": "2025-10-12T00:00:00+00:00"},
+    ])
+
+    all_slugs = db.get_problem_ids(993, "leetcode")
+    assert "old-out-of-window" in all_slugs
+
+    db.update_solve_difficulties(993, "leetcode", {"old-out-of-window": "hard"})
+    row = db.get_solves(993, "leetcode")[0]
+    assert row["difficulty"] == "hard"
 
 
 def test_lc_stat_counts_fallback_without_all():

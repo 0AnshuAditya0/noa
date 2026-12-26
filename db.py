@@ -135,12 +135,36 @@ def init_db() -> None:
                 user_id INTEGER NOT NULL,
                 platform TEXT NOT NULL,
                 problem_id TEXT NOT NULL,
-                difficulty TEXT NOT NULL,
+                difficulty TEXT,
                 solved_at TEXT NOT NULL,
                 UNIQUE (user_id, platform, problem_id)
             )
             """
         )
+        solves_columns = {row[1]: row for row in conn.execute("PRAGMA table_info(solves)")}
+        if solves_columns.get("difficulty") is not None and solves_columns["difficulty"][3]:
+            conn.execute(
+                """
+                CREATE TABLE solves_nullable (
+                    user_id INTEGER NOT NULL,
+                    platform TEXT NOT NULL,
+                    problem_id TEXT NOT NULL,
+                    difficulty TEXT,
+                    solved_at TEXT NOT NULL,
+                    UNIQUE (user_id, platform, problem_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO solves_nullable
+                    (user_id, platform, problem_id, difficulty, solved_at)
+                SELECT user_id, platform, problem_id, difficulty, solved_at
+                FROM solves
+                """
+            )
+            conn.execute("DROP TABLE solves")
+            conn.execute("ALTER TABLE solves_nullable RENAME TO solves")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS platform_stats (
@@ -543,7 +567,18 @@ def upsert_solves(user_id: int, platform: str, solves: list[dict[str, Any]]) -> 
                 for s in solves
             ],
         )
-        return conn.total_changes - before
+        new = conn.total_changes - before
+        resolved = [
+            (s["difficulty"], user_id, platform, s["problem_id"])
+            for s in solves
+            if s.get("difficulty") in ("easy", "medium", "hard")
+        ]
+        if resolved:
+            conn.executemany(
+                "UPDATE solves SET difficulty = ? WHERE user_id = ? AND platform = ? AND problem_id = ?",
+                resolved,
+            )
+        return new
 
 
 def get_solves(user_id: int, platform: str, since: str | None = None) -> list[dict[str, Any]]:
@@ -561,6 +596,37 @@ def get_solves(user_id: int, platform: str, since: str | None = None) -> list[di
                 (user_id, platform),
             )
         return [dict(row) for row in cur.fetchall()]
+
+
+def get_problem_ids(user_id: int, platform: str) -> list[str]:
+    """Return all cached problem slugs for one user's platform account."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "SELECT problem_id FROM solves WHERE user_id = ? AND platform = ? ORDER BY problem_id",
+            (user_id, platform),
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
+def update_solve_difficulties(
+    user_id: int,
+    platform: str,
+    difficulties: dict[str, str | None],
+) -> None:
+    """Apply successful difficulty repairs. NULL lookups preserve existing cached values."""
+    if not difficulties:
+        return
+    with _connect() as conn:
+        resolved = [
+            (difficulty, user_id, platform, slug)
+            for slug, difficulty in difficulties.items()
+            if difficulty in ("easy", "medium", "hard")
+        ]
+        if resolved:
+            conn.executemany(
+                "UPDATE solves SET difficulty = ? WHERE user_id = ? AND platform = ? AND problem_id = ?",
+                resolved,
+            )
 
 
 def rebuild_platform_stats(

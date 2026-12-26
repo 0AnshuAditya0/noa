@@ -111,6 +111,28 @@ def test_sync_writes_snapshot_buckets():
     assert (latest["total_solved"], latest["easy"], latest["medium"], latest["hard"]) == (10, 4, 3, 1)
 
 
+def test_leetcode_difficulty_repair_does_not_change_points_or_rank():
+    uid = 106
+    db.create_user(uid, "lc-rank")
+    db.create_pending_link(uid, "leetcode", "lc-rank", "t")
+    db.set_verified(uid, "leetcode")
+    db.write_platform_stats(uid, "leetcode", 10, 4, 3, 3, None, None)
+
+    before = db.lifetime_points(uid)
+    db.upsert_solves(uid, "leetcode", [
+        {"problem_id": "easy-problem", "difficulty": "easy", "solved_at": "2026-10-12T00:00:00+00:00"},
+        {"problem_id": "old-medium", "difficulty": "medium", "solved_at": "2026-10-12T00:00:00+00:00"},
+    ])
+    db.update_solve_difficulties(uid, "leetcode", {
+        "easy-problem": "easy",
+        "old-medium": "hard",
+    })
+    after = db.lifetime_points(uid)
+
+    assert before == after == 4 * 1 + 3 * 3 + 3 * 10
+    assert points.rank_for_points(after) == "Acolyte"
+
+
 def _week_guild():
     return _guild(_member(U1, "User101"), _member(U2, "User102"), _member(U3, "User103"),
                   _member(U4, "User104"), _member(U5, "User105"), _member(999, "Bot", True))

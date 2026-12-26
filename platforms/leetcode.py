@@ -34,6 +34,8 @@ HEADERS = {
 
 _lock = asyncio.Lock()
 _last_call: float = 0.0
+_difficulty_cache: dict[str, str | None] = {}
+_difficulty_lock = asyncio.Lock()
 
 PROFILE_QUERY = """
 query userProfile($username: String!) {
@@ -64,6 +66,11 @@ query userCalendarPlain($username: String!) {
 RECENT_QUERY = """
 query userRecent($username: String!) {
   recentAcSubmissionList(username: $username, limit: 20) { titleSlug timestamp }
+}
+"""
+QUESTION_QUERY = """
+query questionData($titleSlug: String!) {
+  question(titleSlug: $titleSlug) { difficulty }
 }
 """
 
@@ -123,7 +130,7 @@ def parse_calendar_value(raw: Any) -> list[tuple[str, int]]:
 
 
 def parse_recent_list(items: Any) -> list[dict[str, Any]]:
-    """Map recent accepted submissions to solves (difficulty unknown -> medium)."""
+    """Map recent accepted submissions to solves without guessing difficulty."""
     if not isinstance(items, list):
         return []
     solves: list[dict[str, Any]] = []
@@ -138,7 +145,7 @@ def parse_recent_list(items: Any) -> list[dict[str, Any]]:
             iso = datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
         except (TypeError, ValueError, OverflowError, OSError):
             continue
-        solves.append({"problem_id": str(slug), "difficulty": "medium", "solved_at": iso})
+        solves.append({"problem_id": str(slug), "difficulty": None, "solved_at": iso})
     return solves
 
 
@@ -225,9 +232,30 @@ class LeetCodeAdapter(PlatformAdapter):
     async def fetch_solves(self, handle: str, since: str | None = None) -> list[dict[str, Any]]:
         data = await self._gql(RECENT_QUERY, {"username": handle})
         solves = parse_recent_list(data.get("recentAcSubmissionList"))
+        for solve in solves:
+            solve["difficulty"] = await self.fetch_difficulty(str(solve["problem_id"]))
         if since:
             solves = [s for s in solves if s["solved_at"] >= since]
         return solves
+
+    async def fetch_difficulty(self, slug: str) -> str | None:
+        """Fetch and cache one LeetCode problem's Easy/Medium/Hard value."""
+        async with _difficulty_lock:
+            if slug in _difficulty_cache:
+                return _difficulty_cache[slug]
+            try:
+                data = await self._gql(QUESTION_QUERY, {"titleSlug": slug})
+            except PlatformError:
+                _difficulty_cache[slug] = None
+                return None
+            question = data.get("question")
+            if not isinstance(question, dict):
+                _difficulty_cache[slug] = None
+                return None
+            raw = str(question.get("difficulty", "")).lower()
+            difficulty = raw if raw in ("easy", "medium", "hard") else None
+            _difficulty_cache[slug] = difficulty
+            return difficulty
 
     async def fetch_daily_counts(self, handle: str) -> list[tuple[str, int]] | None:
         year = datetime.now(timezone.utc).year
