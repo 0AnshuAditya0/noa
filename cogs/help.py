@@ -1,6 +1,8 @@
 import difflib
 import os
 
+import asyncio
+
 import discord
 from discord.ext import commands
 
@@ -260,7 +262,7 @@ class Help(commands.Cog):
         """Show help: overview, categories and per-command details."""
         is_owner = bool(OWNER_ID) and ctx.author.id == OWNER_ID
         cmds = visible_commands(self.bot, is_owner)
-        registered = db.is_registered(ctx.author.id)
+        registered = await asyncio.to_thread(db.is_registered, ctx.author.id)
         if query is None:
             view = HelpNavView(self.bot, ctx.author.id, ctx.prefix, is_owner)
             msg = await ctx.send(embed=overview_embed(self.bot, ctx.prefix, is_owner, registered), view=view)

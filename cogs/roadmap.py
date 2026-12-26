@@ -1,3 +1,5 @@
+import asyncio
+
 import discord
 from discord.ext import commands
 
@@ -112,7 +114,7 @@ async def _show_browser_page(
         await interaction.response.edit_message(content="That path has no topics.", embed=None, view=None)
         return
     index = max(0, min(index, len(topics) - 1))
-    embed = _topic_page_embed(path_id, data, index, owner_id)
+    embed = await asyncio.to_thread(_topic_page_embed, path_id, data, index, owner_id)
     view = PathBrowserView(owner_id, prefix, path_id, index)
     await interaction.response.edit_message(content=None, embed=embed, view=view)
     view.message = interaction.message
@@ -175,7 +177,7 @@ class PathBrowserView(_OwnerView):
                 await interaction.response.send_message("That path has no topics.", ephemeral=True)
                 return
             idx = max(0, min(self.index, len(topics) - 1))
-            done = db.get_done_ids(self.owner_id, self.path_id)
+            done = await asyncio.to_thread(db.get_done_ids, self.owner_id, self.path_id)
             pending = [s for s in topics[idx].get("subtopics", []) if str(s.get("id")) not in done]
             if not pending:
                 await interaction.response.send_message("Everything on this page is already done. ✅", ephemeral=True)
@@ -196,7 +198,7 @@ class PathBrowserView(_OwnerView):
                 await interaction.response.send_message("That path has no topics.", ephemeral=True)
                 return
             idx = max(0, min(self.index, len(topics) - 1))
-            done = db.get_done_ids(self.owner_id, self.path_id)
+            done = await asyncio.to_thread(db.get_done_ids, self.owner_id, self.path_id)
             finished = [s for s in topics[idx].get("subtopics", []) if str(s.get("id")) in done]
             if not finished:
                 await interaction.response.send_message("Nothing on this page is marked done yet.", ephemeral=True)
@@ -243,9 +245,9 @@ class MarkSelectView(_OwnerView):
         async def apply(interaction: discord.Interaction) -> None:
             # Idempotent: double-clicks / retries can't create dupes (INSERT OR IGNORE).
             if self.do_mark:
-                db.mark_many(self.owner_id, self.path_id, list(select.values))
+                await asyncio.to_thread(db.mark_many, self.owner_id, self.path_id, list(select.values))
             else:
-                db.unmark_many(self.owner_id, self.path_id, list(select.values))
+                await asyncio.to_thread(db.unmark_many, self.owner_id, self.path_id, list(select.values))
             await _show_browser_page(interaction, self.owner_id, self.prefix, self.path_id, self.index)
 
         async def back(interaction: discord.Interaction) -> None:
@@ -261,7 +263,6 @@ class MarkSelectView(_OwnerView):
 class Roadmap(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
 
     @commands.command(name="paths")
     async def paths(self, ctx: commands.Context) -> None:
@@ -287,7 +288,7 @@ class Roadmap(commands.Cog):
     async def path(self, ctx: commands.Context, *, name: str | None = None) -> None:
         """Interactive topic browser. Defaults to your active path."""
         paths = roadmaps.load_roadmaps()
-        resolved = _resolve_single_path(paths, name, ctx.author.id)
+        resolved = await asyncio.to_thread(_resolve_single_path, paths, name, ctx.author.id)
         if resolved is None:
             await ctx.send(f"Path not found. Use `{ctx.prefix}paths` to list them.")
             return
@@ -296,7 +297,7 @@ class Roadmap(commands.Cog):
         if not topics:
             await ctx.send("That path has no topics.")
             return
-        embed = _topic_page_embed(pid, data, 0, ctx.author.id)
+        embed = await asyncio.to_thread(_topic_page_embed, pid, data, 0, ctx.author.id)
         view = PathBrowserView(ctx.author.id, ctx.prefix, pid, 0)
         msg = await ctx.send(embed=embed, view=view)
         view.message = msg
@@ -330,7 +331,12 @@ class Roadmap(commands.Cog):
     async def finish(self, ctx: commands.Context, topic_id: str, path_name: str | None = None) -> None:
         """Mark a subtopic (or whole parent like '05') done."""
         topic_id = topic_id.strip()
-        pid, data, status = self._resolve_for_topic(topic_id, path_name, ctx.author.id)
+        pid, data, status = await asyncio.to_thread(
+            self._resolve_for_topic,
+            topic_id,
+            path_name,
+            ctx.author.id,
+        )
         if status == "unknown_path":
             await ctx.send(f"Unknown path `{path_name}`. Use `{ctx.prefix}paths`.")
             return
@@ -342,7 +348,7 @@ class Roadmap(commands.Cog):
             return
         leaf_ids = roadmaps.resolve_ids_for_finish(data, topic_id)
         assert leaf_ids is not None
-        new, already = db.mark_many(ctx.author.id, pid, leaf_ids)
+        new, already = await asyncio.to_thread(db.mark_many, ctx.author.id, pid, leaf_ids)
         if len(leaf_ids) == 1:
             if already:
                 await ctx.send(f"`{topic_id}` is already done. ✅")
@@ -355,13 +361,18 @@ class Roadmap(commands.Cog):
     async def unfinish(self, ctx: commands.Context, topic_id: str, path_name: str | None = None) -> None:
         """Unmark a subtopic (or whole parent)."""
         topic_id = topic_id.strip()
-        pid, data, status = self._resolve_for_topic(topic_id, path_name, ctx.author.id)
+        pid, data, status = await asyncio.to_thread(
+            self._resolve_for_topic,
+            topic_id,
+            path_name,
+            ctx.author.id,
+        )
         if status != "ok":
             await ctx.send(f"Unknown ID `{topic_id}`. Check `{ctx.prefix}path` for valid IDs.")
             return
         leaf_ids = roadmaps.resolve_ids_for_finish(data, topic_id)
         assert leaf_ids is not None
-        removed = db.unmark_many(ctx.author.id, pid, leaf_ids)
+        removed = await asyncio.to_thread(db.unmark_many, ctx.author.id, pid, leaf_ids)
         if removed == 0:
             await ctx.send(f"`{topic_id}` wasn't marked done.")
         elif len(leaf_ids) == 1:
@@ -379,18 +390,20 @@ class Roadmap(commands.Cog):
                 await ctx.send(f"Unknown path `{name}`. Use `{ctx.prefix}paths`.")
                 return
             targets = [hit]
-        elif (active := _user_active_path(paths, ctx.author.id)) is not None:
+        elif (
+            active := await asyncio.to_thread(_user_active_path, paths, ctx.author.id)
+        ) is not None:
             targets = [active]
         else:
             targets = [(pid, data) for pid, data in paths.items()]
         if not targets:
             await ctx.send("No roadmap paths found.")
             return
-        current, longest = db.get_streaks(ctx.author.id)
+        current, longest = await asyncio.to_thread(db.get_streaks, ctx.author.id)
         embed = discord.Embed(title="Your progress", color=discord.Color.green())
         for pid, data in targets:
             total = roadmaps.total_count(data)
-            done_n = len(db.get_done_ids(ctx.author.id, pid))
+            done_n = len(await asyncio.to_thread(db.get_done_ids, ctx.author.id, pid))
             pct = round(done_n / total * 100) if total else 0
             embed.add_field(
                 name=str(data.get("title", pid)),
@@ -402,5 +415,5 @@ class Roadmap(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Roadmap(bot))

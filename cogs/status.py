@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import discord
@@ -25,7 +26,7 @@ class Status(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._index = 0
-        db.init_db()
+
         self.status_loop.start()
 
     def cog_unload(self) -> None:
@@ -34,8 +35,10 @@ class Status(commands.Cog):
     @tasks.loop(minutes=3)
     async def status_loop(self) -> None:
         try:
-            with db._connect() as conn:
-                count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            def count_users() -> int:
+                with db._connect() as conn:
+                    return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            count = await asyncio.to_thread(count_users)
             prefix = str(getattr(self.bot, "command_prefix", ">"))
             if isinstance(prefix, (list, tuple)):
                 prefix = prefix[0]
@@ -52,5 +55,5 @@ class Status(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Status(bot))

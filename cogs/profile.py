@@ -1,6 +1,8 @@
 import time as _time
 from datetime import datetime, timedelta, timezone
 
+import asyncio
+
 import discord
 from discord.ext import commands
 
@@ -210,7 +212,6 @@ def tier_color(week_rank: int | None) -> discord.Color:
 class Profile(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
 
     @commands.command(name="profile")
     @commands.cooldown(1, 15, commands.BucketType.user)
@@ -220,12 +221,20 @@ class Profile(commands.Cog):
         if target.bot:
             await ctx.send("Bots don't have profiles.")
             return
-        if db.get_user(target.id) is None:
+        if await asyncio.to_thread(db.get_user, target.id) is None:
             await ctx.send(f"{target.display_name} isn't registered yet.")
             return
-        view = ProfileView(ctx.author.id, ctx.prefix, ctx.guild, target.id, target.display_name,
-                           avatar_url=target.display_avatar.url)
-        msg = await ctx.send(embed=view.render(), view=view)
+        view = await asyncio.to_thread(
+            ProfileView,
+            ctx.author.id,
+            ctx.prefix,
+            ctx.guild,
+            target.id,
+            target.display_name,
+            avatar_url=target.display_avatar.url,
+        )
+        embed = await asyncio.to_thread(view.render)
+        msg = await ctx.send(embed=embed, view=view)
         view.message = msg
 
     @commands.group(name="leaderboard", invoke_without_command=True)
@@ -235,8 +244,8 @@ class Profile(commands.Cog):
         if ctx.guild is None:
             await ctx.send("Run this command in a server, not DMs.")
             return
-        view = LeaderboardView(ctx.author.id, ctx.prefix, ctx.guild)
-        embed = view.render()
+        view = await asyncio.to_thread(LeaderboardView, ctx.author.id, ctx.prefix, ctx.guild)
+        embed = await asyncio.to_thread(view.render)
         if embed is None:
             await ctx.send(f"Set your path first (use `{ctx.prefix}paths`).")
             return
@@ -252,7 +261,12 @@ class Profile(commands.Cog):
         member_ids = {m.id for m in ctx.guild.members if not m.bot}
         names = {m.id: m.display_name for m in ctx.guild.members}
         start, _ = tzutil.last_week_range()
-        rows = ranked_period_rows(member_ids, names, start.date().isoformat())
+        rows = await asyncio.to_thread(
+            ranked_period_rows,
+            member_ids,
+            names,
+            start.date().isoformat(),
+        )
         top = [r for r in rows if r["points"] > 0][:3]
         embed = discord.Embed(title="Podium — last week", color=discord.Color.gold())
         if not top:
@@ -277,9 +291,9 @@ class Profile(commands.Cog):
             value=f"Easy {points.EASY_POINTS} · Medium {points.MEDIUM_POINTS} · Hard {points.HARD_POINTS}",
             inline=False,
         )
-        user = db.get_user(ctx.author.id)
+        user = await asyncio.to_thread(db.get_user, ctx.author.id)
         if user is not None:
-            total = db.lifetime_points(ctx.author.id)
+            total = await asyncio.to_thread(db.lifetime_points, ctx.author.id)
             cur, nxt, _into, need = points.progress_to_next(total)
             if nxt is None:
                 progress = f"{emojis.rank_emoji(cur)} **{cur}** — {total} pts · max rank!"
@@ -388,10 +402,18 @@ class ProfileView(discord.ui.View):
 
     def _make_tab_cb(self, key: str):
         async def go(interaction: discord.Interaction) -> None:
-            view = ProfileView(self.owner_id, self.prefix, self.guild,
-                               self.target_id, self.display_name, key,
-                               avatar_url=self.avatar_url)
-            await interaction.response.edit_message(embed=view.render(), view=view)
+            view = await asyncio.to_thread(
+                ProfileView,
+                self.owner_id,
+                self.prefix,
+                self.guild,
+                self.target_id,
+                self.display_name,
+                key,
+                avatar_url=self.avatar_url,
+            )
+            embed = await asyncio.to_thread(view.render)
+            await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
         return go
 
@@ -636,7 +658,8 @@ class LeaderboardView(discord.ui.View):
                 child.disabled = self.board != "problems"
 
     async def _rerender(self, interaction: discord.Interaction) -> None:
-        await interaction.response.edit_message(embed=self.render(), view=self)
+        embed = await asyncio.to_thread(self.render)
+        await interaction.response.edit_message(embed=embed, view=self)
         self.message = interaction.message
 
     @discord.ui.button(label="◀ Prev", style=discord.ButtonStyle.secondary, custom_id="lb_prev")
@@ -706,5 +729,5 @@ class LeaderboardView(discord.ui.View):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Profile(bot))

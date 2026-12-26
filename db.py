@@ -232,7 +232,7 @@ def init_db() -> None:
 
 def get_user(user_id: int) -> dict[str, Any] | None:
     """Return user row as dict, or None if not registered."""
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
@@ -253,7 +253,7 @@ def create_user(
     goal: str | None = None,
 ) -> bool:
     """Insert a new user. Returns True if created, False if already registered."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             """
@@ -272,7 +272,7 @@ def update_user(user_id: int, **fields: Any) -> bool:
     updates = {k: v for k, v in fields.items() if k in allowed}
     if not updates:
         return False
-    init_db()
+
     cols = ", ".join(f"{k} = ?" for k in updates)
     with _connect() as conn:
         cur = conn.execute(
@@ -292,7 +292,7 @@ def _today_utc() -> str:
 
 def log_activity(user_id: int, date: str | None = None) -> None:
     """Record an active day (UTC). Idempotent per user+date."""
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO user_activity (user_id, date) VALUES (?, ?)",
@@ -301,7 +301,7 @@ def log_activity(user_id: int, date: str | None = None) -> None:
 
 
 def get_activity_dates(user_id: int) -> list[str]:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "SELECT date FROM user_activity WHERE user_id = ? ORDER BY date",
@@ -339,7 +339,7 @@ def get_streaks(user_id: int) -> tuple[int, int]:
 
 
 def list_users() -> list[dict[str, Any]]:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM users")
@@ -348,7 +348,7 @@ def list_users() -> list[dict[str, Any]]:
 
 def board_counts(path_id: str, since_iso: str | None = None) -> dict[int, tuple[int, str | None]]:
     """Per-user (count, last_reached_at) for one path, optionally since a completed_at cutoff."""
-    init_db()
+
     with _connect() as conn:
         if since_iso:
             cur = conn.execute(
@@ -374,7 +374,7 @@ def week_cutoff_iso(days: int = 7) -> str:
 
 def mark_done(user_id: int, path_id: str, topic_id: str) -> bool:
     """Insert one row. Returns True if new, False if already done."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "INSERT OR IGNORE INTO progress (user_id, path_id, topic_id, completed_at) VALUES (?, ?, ?, ?)",
@@ -399,7 +399,7 @@ def mark_many(user_id: int, path_id: str, topic_ids: list[str]) -> tuple[int, in
 
 
 def unmark(user_id: int, path_id: str, topic_id: str) -> bool:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "DELETE FROM progress WHERE user_id = ? AND path_id = ? AND topic_id = ?",
@@ -417,7 +417,7 @@ def unmark_many(user_id: int, path_id: str, topic_ids: list[str]) -> int:
 
 
 def is_done(user_id: int, path_id: str, topic_id: str) -> bool:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "SELECT 1 FROM progress WHERE user_id = ? AND path_id = ? AND topic_id = ? LIMIT 1",
@@ -428,7 +428,7 @@ def is_done(user_id: int, path_id: str, topic_id: str) -> bool:
 
 def get_done_ids(user_id: int, path_id: str) -> set[str]:
     """All completed leaf topic_ids for one user + one path."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "SELECT topic_id FROM progress WHERE user_id = ? AND path_id = ?",
@@ -442,7 +442,7 @@ def get_done_ids(user_id: int, path_id: str) -> set[str]:
 
 
 def get_link(user_id: int, platform: str) -> dict[str, Any] | None:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
@@ -454,7 +454,7 @@ def get_link(user_id: int, platform: str) -> dict[str, Any] | None:
 
 
 def list_links(user_id: int) -> list[dict[str, Any]]:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM linked_accounts WHERE user_id = ? ORDER BY platform", (user_id,))
@@ -462,7 +462,7 @@ def list_links(user_id: int) -> list[dict[str, Any]]:
 
 
 def list_verified_links() -> list[dict[str, Any]]:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM linked_accounts WHERE verified = 1")
@@ -471,7 +471,7 @@ def list_verified_links() -> list[dict[str, Any]]:
 
 def handle_verified_by(platform: str, handle: str, case_insensitive: bool = True) -> int | None:
     """Return the Discord user_id that verified this handle, else None."""
-    init_db()
+
     with _connect() as conn:
         if case_insensitive:
             cur = conn.execute(
@@ -492,7 +492,7 @@ def create_pending_link(user_id: int, platform: str, handle: str, token: str) ->
     owner = handle_verified_by(platform, handle)
     if owner is not None and owner != user_id:
         return "taken"
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             """
@@ -506,7 +506,7 @@ def create_pending_link(user_id: int, platform: str, handle: str, token: str) ->
 
 
 def set_verified(user_id: int, platform: str) -> bool:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "UPDATE linked_accounts SET verified = 1, token = NULL WHERE user_id = ? AND platform = ?",
@@ -517,7 +517,7 @@ def set_verified(user_id: int, platform: str) -> bool:
 
 def unlink_account(user_id: int, platform: str) -> bool:
     """Remove the link plus its cached solves/stats/daily rows."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "DELETE FROM linked_accounts WHERE user_id = ? AND platform = ?",
@@ -534,20 +534,20 @@ def upsert_solves(user_id: int, platform: str, solves: list[dict[str, Any]]) -> 
     """Insert solves, ignoring dupes. Returns the count of newly added rows."""
     if not solves:
         return 0
-    init_db()
-    new = 0
     with _connect() as conn:
-        for s in solves:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO solves (user_id, platform, problem_id, difficulty, solved_at) VALUES (?, ?, ?, ?, ?)",
-                (user_id, platform, s["problem_id"], s["difficulty"], s["solved_at"]),
-            )
-            new += cur.rowcount
-    return new
+        before = conn.total_changes
+        conn.executemany(
+            "INSERT OR IGNORE INTO solves (user_id, platform, problem_id, difficulty, solved_at) VALUES (?, ?, ?, ?, ?)",
+            [
+                (user_id, platform, s["problem_id"], s["difficulty"], s["solved_at"])
+                for s in solves
+            ],
+        )
+        return conn.total_changes - before
 
 
 def get_solves(user_id: int, platform: str, since: str | None = None) -> list[dict[str, Any]]:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         if since:
@@ -570,22 +570,37 @@ def rebuild_platform_stats(
     max_rating: int | None = None,
 ) -> dict[str, Any]:
     """Recompute counts from the solves log and cache one row. Returns the row."""
-    init_db()
     with _connect() as conn:
         cur = conn.execute(
             "SELECT difficulty, COUNT(*) FROM solves WHERE user_id = ? AND platform = ? GROUP BY difficulty",
             (user_id, platform),
         )
         counts = {row[0]: row[1] for row in cur.fetchall()}
-        return write_platform_stats(
-            user_id, platform,
-            total=counts.get("easy", 0) + counts.get("medium", 0) + counts.get("hard", 0),
-            easy=counts.get("easy", 0),
-            medium=counts.get("medium", 0),
-            hard=counts.get("hard", 0),
-            rating=rating,
-            max_rating=max_rating,
+        total = counts.get("easy", 0) + counts.get("medium", 0) + counts.get("hard", 0)
+        easy = counts.get("easy", 0)
+        medium = counts.get("medium", 0)
+        hard = counts.get("hard", 0)
+        now = _now()
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO platform_stats
+                (user_id, platform, total_solved, easy, medium, hard, rating, max_rating,
+                 last_synced, sync_ok, last_error)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL)
+            """,
+            (user_id, platform, total, easy, medium, hard, rating, max_rating, now),
         )
+        return {
+            "user_id": user_id,
+            "platform": platform,
+            "total_solved": total,
+            "easy": easy,
+            "medium": medium,
+            "hard": hard,
+            "rating": rating,
+            "max_rating": max_rating,
+            "last_synced": now,
+        }
 
 
 def write_platform_stats(
@@ -599,7 +614,7 @@ def write_platform_stats(
     max_rating: int | None = None,
 ) -> dict[str, Any]:
     """Cache one authoritative stats row (e.g. from a profile payload). Marks sync healthy."""
-    init_db()
+
     now = _now()
     with _connect() as conn:
         conn.execute(
@@ -626,7 +641,7 @@ def write_platform_stats(
 
 def mark_sync_failed(user_id: int, platform: str, error: str) -> None:
     """Flag the cached row as stale. Totals/rating/last_synced are left untouched."""
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             "UPDATE platform_stats SET sync_ok = 0, last_error = ? WHERE user_id = ? AND platform = ?",
@@ -638,7 +653,7 @@ def upsert_daily(user_id: int, platform: str, rows: list[tuple[str, int]]) -> in
     """Write per-day solve counts (REPLACE: counts only grow). Returns rows written."""
     if not rows:
         return 0
-    init_db()
+
     with _connect() as conn:
         for day, count in rows:
             conn.execute(
@@ -656,7 +671,7 @@ def week_start_date(days: int = 7) -> str:
 
 
 def get_platform_stats(user_id: int, platform: str) -> dict[str, Any] | None:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
@@ -676,7 +691,7 @@ def get_platform_stats(user_id: int, platform: str) -> dict[str, Any] | None:
 
 def platform_totals(user_id: int) -> dict[str, int]:
     """Total/easy/medium/hard summed across VERIFIED platforms (SQL aggregate)."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             """
@@ -694,7 +709,7 @@ def platform_totals(user_id: int) -> dict[str, int]:
 
 def solve_dates(user_id: int) -> list[str]:
     """Distinct UTC active dates for VERIFIED platforms, from platform_daily."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             """
@@ -713,7 +728,7 @@ def solve_dates_batch(user_ids: list[int]) -> dict[int, list[str]]:
     """One query for many users: {user_id: [UTC date strings]}."""
     if not user_ids:
         return {}
-    init_db()
+
     out: dict[int, list[str]] = {uid: [] for uid in user_ids}
     with _connect() as conn:
         placeholders = ",".join("?" for _ in user_ids)
@@ -768,7 +783,7 @@ def problems_board(since: str | None = None) -> list[dict[str, Any]]:
 
     Totals come from platform_daily (weeks) or platform_stats (all time).
     Callers order by points; the SQL keeps a sensible default order."""
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         if since:
@@ -806,7 +821,7 @@ def verified_platforms_batch(user_ids: list[int], since: str | None = None) -> d
     """{user_id: [platforms counted in scope]}. Stats for all-time, daily for weeks."""
     if not user_ids:
         return {}
-    init_db()
+
     out: dict[int, list[str]] = {uid: [] for uid in user_ids}
     with _connect() as conn:
         placeholders = ",".join("?" for _ in user_ids)
@@ -843,7 +858,7 @@ def verified_platforms_batch(user_ids: list[int], since: str | None = None) -> d
 
 def mark_learned(user_id: int, entry_id: str) -> bool:
     """Mark an entry learned. Returns True if new, False if already marked."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "INSERT OR IGNORE INTO dsa_learned (user_id, entry_id, learned_at) VALUES (?, ?, ?)",
@@ -853,7 +868,7 @@ def mark_learned(user_id: int, entry_id: str) -> bool:
 
 
 def unmark_learned(user_id: int, entry_id: str) -> bool:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "DELETE FROM dsa_learned WHERE user_id = ? AND entry_id = ?",
@@ -872,7 +887,7 @@ def toggle_learned(user_id: int, entry_id: str) -> bool:
 
 
 def is_learned(user_id: int, entry_id: str) -> bool:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "SELECT 1 FROM dsa_learned WHERE user_id = ? AND entry_id = ? LIMIT 1",
@@ -882,7 +897,7 @@ def is_learned(user_id: int, entry_id: str) -> bool:
 
 
 def learned_ids(user_id: int) -> set[str]:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute("SELECT entry_id FROM dsa_learned WHERE user_id = ?", (user_id,))
         return {row[0] for row in cur.fetchall()}
@@ -905,7 +920,7 @@ USER_TABLES = (
 
 def delete_user_data(user_id: int) -> dict[str, int]:
     """Delete every row belonging to a user, all tables, one transaction."""
-    init_db()
+
     counts: dict[str, int] = {}
     with _connect() as conn:
         for table in USER_TABLES:
@@ -916,7 +931,7 @@ def delete_user_data(user_id: int) -> dict[str, int]:
 
 def admin_stats() -> dict[str, Any]:
     """Instance overview for the owner: users, links, sync health. Aggregates only."""
-    init_db()
+
     with _connect() as conn:
         users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         links = conn.execute(
@@ -954,7 +969,7 @@ def upsert_snapshot(
     hard: int | None = None,
 ) -> None:
     """Write the day's latest totals (REPLACE keeps one row per day)."""
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO stats_snapshots "
@@ -968,7 +983,7 @@ def get_snapshots(user_ids: list[int]) -> list[dict[str, Any]]:
     """All snapshot rows for verified links of these users, in one query."""
     if not user_ids:
         return []
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         placeholders = ",".join("?" for _ in user_ids)
@@ -993,7 +1008,6 @@ def lifetime_points_batch(user_ids: list[int]) -> dict[int, int]:
         return {}
     from points import HARD_POINTS, MEDIUM_POINTS, EASY_POINTS
 
-    init_db()
     with _connect() as conn:
         placeholders = ",".join("?" for _ in user_ids)
         cur = conn.execute(
@@ -1099,7 +1113,7 @@ def solve_difficulty_counts(user_ids: list[int], start_utc_iso: str) -> dict[int
     out: dict[int, dict[str, int]] = {uid: {"easy": 0, "medium": 0, "hard": 0} for uid in user_ids}
     if not user_ids:
         return out
-    init_db()
+
     with _connect() as conn:
         placeholders = ",".join("?" for _ in user_ids)
         cur = conn.execute(
@@ -1122,7 +1136,7 @@ def user_rank_info(user_ids: list[int]) -> dict[int, tuple[int | None, str]]:
     """{user_id: (best_rating, registered_at)} in one query for tie-breaks."""
     if not user_ids:
         return {}
-    init_db()
+
     with _connect() as conn:
         placeholders = ",".join("?" for _ in user_ids)
         cur = conn.execute(
@@ -1138,7 +1152,7 @@ def user_rank_info(user_ids: list[int]) -> dict[int, tuple[int | None, str]]:
 
 def daily_sums(user_id: int, start_date: str, days: int = 7) -> dict[str, int]:
     """{UTC date: solves} for trailing local days, verified platforms only. One GROUP BY."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             """
@@ -1156,7 +1170,7 @@ def daily_sums(user_id: int, start_date: str, days: int = 7) -> dict[str, int]:
 
 def snapshot_platforms(user_id: int) -> list[str]:
     """Verified platforms with at least one snapshot row (i.e. counted in totals)."""
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             """
@@ -1176,7 +1190,7 @@ def snapshot_platforms(user_id: int) -> list[str]:
 
 
 def get_guild_settings(guild_id: int) -> dict[str, Any] | None:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM guild_settings WHERE guild_id = ?", (guild_id,))
@@ -1185,7 +1199,7 @@ def get_guild_settings(guild_id: int) -> dict[str, Any] | None:
 
 
 def list_guild_settings() -> list[dict[str, Any]]:
-    init_db()
+
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM guild_settings WHERE announce_channel_id IS NOT NULL")
@@ -1193,7 +1207,7 @@ def list_guild_settings() -> list[dict[str, Any]]:
 
 
 def set_announce_channel(guild_id: int, channel_id: int) -> None:
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             """
@@ -1207,7 +1221,7 @@ def set_announce_channel(guild_id: int, channel_id: int) -> None:
 
 
 def clear_announce_channel(guild_id: int) -> bool:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute(
             "UPDATE guild_settings SET announce_channel_id = NULL, announce_failures = 0 "
@@ -1219,7 +1233,7 @@ def clear_announce_channel(guild_id: int) -> bool:
 
 def mark_week_announced(guild_id: int, week_label: str) -> None:
     """Record a posted week. Only called after a successful send."""
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             """
@@ -1234,7 +1248,7 @@ def mark_week_announced(guild_id: int, week_label: str) -> None:
 
 def record_announce_failure(guild_id: int) -> int:
     """Count a failed post. Returns the consecutive failure count."""
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             "UPDATE guild_settings SET announce_failures = announce_failures + 1 WHERE guild_id = ?",
@@ -1247,7 +1261,7 @@ def record_announce_failure(guild_id: int) -> int:
 
 def set_consent(user_id: int, version: str, username: str = "") -> None:
     """Record privacy consent, creating a minimal user row if needed."""
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             """
@@ -1276,7 +1290,7 @@ def needs_consent(user_id: int, policy_version: str) -> bool:
 
 def export_user_data(user_id: int) -> dict[str, Any]:
     """Everything stored for one user, keyed by table. Never anyone else's rows."""
-    init_db()
+
     out: dict[str, Any] = {}
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
@@ -1297,7 +1311,7 @@ def export_user_data(user_id: int) -> dict[str, Any]:
 
 
 def get_meta(key: str) -> str | None:
-    init_db()
+
     with _connect() as conn:
         cur = conn.execute("SELECT value FROM bot_meta WHERE key = ?", (key,))
         row = cur.fetchone()
@@ -1305,7 +1319,7 @@ def get_meta(key: str) -> str | None:
 
 
 def set_meta(key: str, value: str) -> None:
-    init_db()
+
     with _connect() as conn:
         conn.execute(
             "INSERT INTO bot_meta (key, value) VALUES (?, ?) "

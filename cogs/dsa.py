@@ -1,3 +1,4 @@
+import asyncio
 import random
 
 import discord
@@ -110,8 +111,16 @@ async def _show_entry(
         )
         return
     category, entry = hit
-    view = EntryView(owner_id, prefix, entry_id, tab, chunk, return_to)
-    embed = view.render()
+    view = await asyncio.to_thread(
+        EntryView,
+        owner_id,
+        prefix,
+        entry_id,
+        tab,
+        chunk,
+        return_to,
+    )
+    embed = await asyncio.to_thread(view.render)
     await interaction.response.edit_message(content=None, embed=embed, view=view)
     view.message = interaction.message
 
@@ -135,7 +144,8 @@ class CategorySelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view = EntryListView(self._owner_id, self._prefix, self.values[0], 0)
-        await interaction.response.edit_message(embed=view.render(), view=view)
+        embed = await asyncio.to_thread(view.render)
+        await interaction.response.edit_message(embed=embed, view=view)
         view.message = interaction.message
 
 
@@ -203,13 +213,21 @@ class EntryListView(_OwnerView):
         back_btn = discord.ui.Button(label="Categories", style=discord.ButtonStyle.secondary)
 
         async def go(interaction: discord.Interaction, step: int) -> None:
-            view = EntryListView(self.owner_id, self.prefix, self.category, self.page + step)
-            await interaction.response.edit_message(embed=view.render(), view=view)
+            view = await asyncio.to_thread(
+                EntryListView,
+                self.owner_id,
+                self.prefix,
+                self.category,
+                self.page + step,
+            )
+            embed = await asyncio.to_thread(view.render)
+            await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
 
         async def back(interaction: discord.Interaction) -> None:
-            view = HubView(self.owner_id, self.prefix)
-            await interaction.response.edit_message(embed=view.render(), view=view)
+            view = await asyncio.to_thread(HubView, self.owner_id, self.prefix)
+            embed = await asyncio.to_thread(view.render)
+            await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
 
         prev_btn.callback = lambda inter: go(inter, -1)
@@ -284,23 +302,31 @@ class EntryView(_OwnerView):
         async def step(interaction: discord.Interaction, delta: int) -> None:
             chunks = self._tab_chunks()
             new_chunk = max(0, min(self.chunk + delta, len(chunks) - 1))
-            view = EntryView(owner_id, prefix, entry_id, self.tab, new_chunk, return_to)
-            await interaction.response.edit_message(embed=view.render(), view=view)
+            view = await asyncio.to_thread(
+                EntryView, owner_id, prefix, entry_id, self.tab, new_chunk, return_to
+            )
+            embed = await asyncio.to_thread(view.render)
+            await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
 
         async def toggle(interaction: discord.Interaction) -> None:
-            db.toggle_learned(owner_id, entry_id)
-            view = EntryView(owner_id, prefix, entry_id, self.tab, 0, return_to)
-            await interaction.response.edit_message(embed=view.render(), view=view)
+            await asyncio.to_thread(db.toggle_learned, owner_id, entry_id)
+            view = await asyncio.to_thread(
+                EntryView, owner_id, prefix, entry_id, self.tab, 0, return_to
+            )
+            embed = await asyncio.to_thread(view.render)
+            await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
 
         async def back(interaction: discord.Interaction) -> None:
             if return_to is not None:
-                view: _OwnerView = EntryListView(owner_id, prefix, return_to[0], return_to[1])
-                embed = view.render()  # type: ignore[attr-defined]
+                view: _OwnerView = await asyncio.to_thread(
+                    EntryListView, owner_id, prefix, return_to[0], return_to[1]
+                )
+                embed = await asyncio.to_thread(view.render)  # type: ignore[attr-defined]
             else:
-                view = HubView(owner_id, prefix)
-                embed = view.render()
+                view = await asyncio.to_thread(HubView, owner_id, prefix)
+                embed = await asyncio.to_thread(view.render)
             await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
 
@@ -319,8 +345,17 @@ class EntryView(_OwnerView):
 
     def _make_tab_cb(self, key: str):
         async def go(interaction: discord.Interaction) -> None:
-            view = EntryView(self.owner_id, self.prefix, self.entry_id, key, 0, self.return_to)
-            await interaction.response.edit_message(embed=view.render(), view=view)
+            view = await asyncio.to_thread(
+                EntryView,
+                self.owner_id,
+                self.prefix,
+                self.entry_id,
+                key,
+                0,
+                self.return_to,
+            )
+            embed = await asyncio.to_thread(view.render)
+            await interaction.response.edit_message(embed=embed, view=view)
             view.message = interaction.message
         return go
 
@@ -396,13 +431,13 @@ class EntryView(_OwnerView):
 class Dsa(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
 
     @commands.group(name="dsa", invoke_without_command=True)
     async def dsa(self, ctx: commands.Context) -> None:
         """Interactive DSA reference hub."""
-        view = HubView(ctx.author.id, ctx.prefix)
-        msg = await ctx.send(embed=view.render(), view=view)
+        view = await asyncio.to_thread(HubView, ctx.author.id, ctx.prefix)
+        embed = await asyncio.to_thread(view.render)
+        msg = await ctx.send(embed=embed, view=view)
         view.message = msg
 
     @dsa.command(name="search")
@@ -413,7 +448,7 @@ class Dsa(commands.Cog):
         if not results:
             await ctx.send(f"No entries match `{term}`. Try `>dsa` to browse.")
             return
-        learned = db.learned_ids(ctx.author.id)
+        learned = await asyncio.to_thread(db.learned_ids, ctx.author.id)
         options = [
             discord.SelectOption(
                 label=_option_label(entry, str(entry.get("id")) in learned),
@@ -469,5 +504,5 @@ class SearchView(_OwnerView):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Dsa(bot))

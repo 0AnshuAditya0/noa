@@ -1,3 +1,4 @@
+import asyncio
 import re
 
 import discord
@@ -147,7 +148,8 @@ class GoalView(_OwnerView):
             self._state["goal"] = value
             user_id = interaction.user.id
             username = str(interaction.user)
-            created = db.create_user(
+            created = await asyncio.to_thread(
+                db.create_user,
                 user_id,
                 username,
                 active_path=self._state.get("active_path"),
@@ -157,7 +159,7 @@ class GoalView(_OwnerView):
             )
             if not created:
                 # Registered mid-flow on another device; update instead.
-                db.update_user(user_id, username=username, **self._state)
+                await asyncio.to_thread(db.update_user, user_id, username=username, **self._state)
             paths = roadmaps.load_roadmaps()
             pid = self._state.get("active_path")
             title = paths.get(pid, {}).get("title", pid) if pid else pid
@@ -190,7 +192,7 @@ class SwitchPathSelect(discord.ui.Select):
         super().__init__(placeholder="Choose your new active path…", options=options)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        db.update_user(self._owner_id, active_path=self.values[0])
+        await asyncio.to_thread(db.update_user, self._owner_id, active_path=self.values[0])
         paths = roadmaps.load_roadmaps()
         title = paths.get(self.values[0], {}).get("title", self.values[0])
         embed = discord.Embed(
@@ -232,7 +234,7 @@ class ConsentView(_OwnerView):
                 view=None,
             )
             return
-        db.set_consent(user.id, policy.POLICY_VERSION, username=str(user))
+        await asyncio.to_thread(db.set_consent, user.id, policy.POLICY_VERSION, username=str(user))
         embed, view = _start_onboarding(user.id, self.prefix)
         await interaction.response.edit_message(content=None, embed=embed, view=view)
         view.message = interaction.message
@@ -249,13 +251,12 @@ class ConsentView(_OwnerView):
 class Account(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
 
     @commands.command(name="register")
     async def register(self, ctx: commands.Context) -> None:
         """Register and pick a learning path via an interactive menu."""
-        if db.is_registered(ctx.author.id):
-            user = db.get_user(ctx.author.id)
+        if await asyncio.to_thread(db.is_registered, ctx.author.id):
+            user = await asyncio.to_thread(db.get_user, ctx.author.id)
             active = (user or {}).get("active_path", "?")
             embed = discord.Embed(
                 title="Already registered",
@@ -275,7 +276,7 @@ class Account(commands.Cog):
     @commands.command(name="agree")
     async def agree(self, ctx: commands.Context) -> None:
         """Accept the current privacy policy."""
-        user = db.get_user(ctx.author.id)
+        user = await asyncio.to_thread(db.get_user, ctx.author.id)
         if user is None:
             await ctx.send(f"You need an account first. Run `{ctx.prefix}register`.")
             return
@@ -290,21 +291,21 @@ class Account(commands.Cog):
     async def bio(self, ctx: commands.Context, *, text: str | None = None) -> None:
         """Set your profile bio (max 150 chars). `>bio clear` removes it."""
         if text is None:
-            current = (db.get_user(ctx.author.id) or {}).get("bio")
+            current = (await asyncio.to_thread(db.get_user, ctx.author.id) or {}).get("bio")
             if current:
                 await ctx.send(f"Your bio: {current}")
             else:
                 await ctx.send(f"No bio set. Use `{ctx.prefix}bio <text>` (max 150 chars).")
             return
         if text.strip().lower() == "clear":
-            db.update_user(ctx.author.id, bio=None)
+            await asyncio.to_thread(db.update_user, ctx.author.id, bio=None)
             await ctx.send("Bio cleared.")
             return
         clean = sanitize_bio(text)
         if not clean:
             await ctx.send("That bio is empty once mentions and links are removed.")
             return
-        db.update_user(ctx.author.id, bio=clean)
+        await asyncio.to_thread(db.update_user, ctx.author.id, bio=clean)
         await ctx.send(f"Bio saved: {clean}")
 
     @commands.command(name="switchpath")
@@ -325,5 +326,5 @@ class Account(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Account(bot))

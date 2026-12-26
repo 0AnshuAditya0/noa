@@ -1,3 +1,5 @@
+import asyncio
+
 import discord
 from discord.ext import commands
 
@@ -33,7 +35,7 @@ class DeleteConfirmView(discord.ui.View):
 
     @discord.ui.button(label="Yes, delete everything", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        counts = db.delete_user_data(interaction.user.id)
+        counts = await asyncio.to_thread(db.delete_user_data, interaction.user.id)
         total = sum(counts.values())
         await interaction.response.edit_message(
             content=f"Deleted {total} stored rows across {len(counts)} tables. Goodbye!",
@@ -49,13 +51,12 @@ class DeleteConfirmView(discord.ui.View):
 class Privacy(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
 
     @commands.command(name="privacy")
     async def privacy(self, ctx: commands.Context) -> None:
         """Explain in plain words what Noa stores about you."""
         embed = discord.Embed(title="Your privacy with Noa", color=discord.Color.blurple())
-        version, at = db.get_consent(ctx.author.id)
+        version, at = await asyncio.to_thread(db.get_consent, ctx.author.id)
         embed.description = (
             policy.full_policy_text()
             + f"\n\nYour consent: policy {version or '—'}"
@@ -76,7 +77,7 @@ class Privacy(commands.Cog):
         payload = json.dumps(
             {"user_id": ctx.author.id,
              "exported_at": datetime.now(timezone.utc).isoformat(),
-             "tables": db.export_user_data(ctx.author.id)},
+             "tables": await asyncio.to_thread(db.export_user_data, ctx.author.id)},
             indent=2,
             default=str,
         ).encode("utf-8")
@@ -98,7 +99,7 @@ class Privacy(commands.Cog):
     @commands.command(name="deleteme")
     async def deleteme(self, ctx: commands.Context) -> None:
         """Delete all your stored data, after confirmation."""
-        if not db.is_registered(ctx.author.id):
+        if not await asyncio.to_thread(db.is_registered, ctx.author.id):
             await ctx.send("You have no account to delete.")
             return
         view = DeleteConfirmView(ctx.author.id)
@@ -111,5 +112,5 @@ class Privacy(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Privacy(bot))

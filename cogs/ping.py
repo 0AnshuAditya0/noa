@@ -1,3 +1,4 @@
+import asyncio
 import math
 import time
 
@@ -46,8 +47,10 @@ class Ping(commands.Cog):
         msg = await ctx.send("Pinging…")
         api_ms = (time.perf_counter() - t0) * 1000
         t1 = time.perf_counter()
-        with db._connect() as conn:
-            conn.execute("SELECT 1").fetchone()
+        def db_ping() -> None:
+            with db._connect() as conn:
+                conn.execute("SELECT 1").fetchone()
+        await asyncio.to_thread(db_ping)
         db_ms = (time.perf_counter() - t1) * 1000
         embed = discord.Embed(title="Pong!", color=latency_color(heartbeat_ms, api_ms, db_ms))
         embed.add_field(name="Heartbeat", value=format_ms(heartbeat_ms), inline=True)
@@ -65,8 +68,10 @@ class Ping(commands.Cog):
         hours, remainder = divmod(uptime, 3600)
         days, hours = divmod(hours, 24)
         uptime_str = f"{days}d {hours}h {remainder // 60}m" if days else f"{hours}h {remainder // 60}m"
-        with db._connect() as conn:
-            users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        def count_users() -> int:
+            with db._connect() as conn:
+                return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        users = await asyncio.to_thread(count_users)
         embed = discord.Embed(title=f"Noa v{VERSION}", color=discord.Color.blurple())
         embed.add_field(name="Uptime", value=uptime_str, inline=True)
         embed.add_field(name="Servers", value=str(len(self.bot.guilds)), inline=True)

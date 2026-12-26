@@ -1,5 +1,6 @@
 """Weekly podium announcements. Server admins pick a channel; a 5-minute
 loop posts last week's top 3 once Monday 00:05 (BOT_TZ) passes."""
+import asyncio
 import logging
 import os
 from datetime import timedelta
@@ -62,7 +63,7 @@ def build_podium_embed(week_label: str, rows: list[dict]) -> discord.Embed | Non
 class Announce(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
+
         self.announce_loop.start()
 
     def cog_unload(self) -> None:
@@ -91,7 +92,7 @@ class Announce(commands.Cog):
         if missing:
             await ctx.send(f"I'm missing {' and '.join(missing)} in {target.mention}.")
             return
-        db.set_announce_channel(ctx.guild.id, target.id)
+        await asyncio.to_thread(db.set_announce_channel, ctx.guild.id, target.id)
         await ctx.send(f"Weekly podium will be posted in {target.mention}.")
 
     @commands.command(name="unsetchannel")
@@ -103,7 +104,7 @@ class Announce(commands.Cog):
         if not (ctx.author.guild_permissions.manage_guild or _is_owner(ctx)):
             await ctx.send("You need the Manage Server permission for that.")
             return
-        if db.clear_announce_channel(ctx.guild.id):
+        if await asyncio.to_thread(db.clear_announce_channel, ctx.guild.id):
             await ctx.send("Announcements off. No channel is set now.")
         else:
             await ctx.send("No announce channel was set.")
@@ -122,12 +123,12 @@ class Announce(commands.Cog):
             return
         start = tzutil.monday_00(now) - timedelta(days=7)
         label = tzutil.week_label(start)
-        for row in db.list_guild_settings():
+        for row in await asyncio.to_thread(db.list_guild_settings):
             if row.get("last_announced_week") == label:
                 continue
             try:
                 if now - trigger > timedelta(days=MAX_LATE_DAYS):
-                    db.mark_week_announced(row["guild_id"], label)
+                    await asyncio.to_thread(db.mark_week_announced, row["guild_id"], label)
                     logger.info("Skipped stale podium for guild %s week %s (>%dd late)",
                                 row["guild_id"], label, MAX_LATE_DAYS)
                     continue
@@ -152,7 +153,7 @@ class Announce(commands.Cog):
         _, rows = compute_week_board(guild, start)
         embed = build_podium_embed(label, rows)
         if embed is None:
-            db.mark_week_announced(guild_id, label)
+            await asyncio.to_thread(db.mark_week_announced, guild_id, label)
             logger.info("Skipped podium for guild %s week %s: nobody scored", guild_id, label)
             return
         try:
@@ -160,15 +161,15 @@ class Announce(commands.Cog):
         except (discord.Forbidden, discord.NotFound, discord.HTTPException) as exc:
             await self._delivery_failed(guild_id, f"{type(exc).__name__}: {exc}")
             return
-        db.mark_week_announced(guild_id, label)
+        await asyncio.to_thread(db.mark_week_announced, guild_id, label)
         logger.info("Posted podium for guild %s week %s", guild_id, label)
 
     async def _delivery_failed(self, guild_id: int, reason: str) -> None:
-        failures = db.record_announce_failure(guild_id)
+        failures = await asyncio.to_thread(db.record_announce_failure, guild_id)
         logger.warning("Podium delivery failed for guild %s (%s), consecutive failures: %d",
                        guild_id, reason, failures)
         if failures >= MAX_FAILURES:
-            db.clear_announce_channel(guild_id)
+            await asyncio.to_thread(db.clear_announce_channel, guild_id)
             logger.warning("Cleared announce channel for guild %s after %d failures", guild_id, failures)
 
     @announce_loop.before_loop
@@ -177,5 +178,5 @@ class Announce(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Announce(bot))

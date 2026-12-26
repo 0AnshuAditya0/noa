@@ -1,4 +1,5 @@
 """Owner-only admin commands. Deliberately hidden from >help."""
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ def _is_owner(ctx: commands.Context) -> bool:
 class Admin(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        db.init_db()
+
         self.host_reminder_loop.start()
 
     def cog_unload(self) -> None:
@@ -32,7 +33,7 @@ class Admin(commands.Cog):
         try:
             if not OWNER_ID:
                 return
-            last = db.get_meta("host_reminder_at")
+            last = await asyncio.to_thread(db.get_meta, "host_reminder_at")
             now = datetime.now(timezone.utc)
             if last:
                 try:
@@ -45,7 +46,7 @@ class Admin(commands.Cog):
                 await owner.send("Renew your host")
             except Exception:
                 return  # skip silently on DM failure; try again tomorrow
-            db.set_meta("host_reminder_at", now.isoformat())
+            await asyncio.to_thread(db.set_meta, "host_reminder_at", now.isoformat())
         except Exception:  # noqa: BLE001 - reminders must never crash the bot
             logger.exception("Host reminder check failed")
 
@@ -67,7 +68,7 @@ class Admin(commands.Cog):
         if not _is_owner(ctx):
             await ctx.send("This command is for the bot owner.")
             return
-        data = db.admin_stats()
+        data = await asyncio.to_thread(db.admin_stats)
         embed = discord.Embed(title="Admin stats", color=discord.Color.dark_grey())
         embed.add_field(name="Registered users", value=str(data["users"]), inline=False)
         links = "\n".join(
@@ -92,7 +93,11 @@ class Admin(commands.Cog):
             return
         from cogs.platforms import sync_one
 
-        links = [lnk for lnk in db.list_links(member.id) if lnk["verified"]]
+        links = [
+            lnk
+            for lnk in await asyncio.to_thread(db.list_links, member.id)
+            if lnk["verified"]
+        ]
         if not links:
             await ctx.send(f"{member.display_name} has no verified accounts.")
             return
@@ -125,7 +130,7 @@ class Admin(commands.Cog):
         if embed is None:
             await ctx.send(f"No podium to post for {label}: nobody scored.")
             return
-        settings = db.get_guild_settings(ctx.guild.id)
+        settings = await asyncio.to_thread(db.get_guild_settings, ctx.guild.id)
         target = None
         if settings and settings.get("announce_channel_id"):
             target = ctx.guild.get_channel(settings["announce_channel_id"])
@@ -136,5 +141,5 @@ class Admin(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Admin(bot))

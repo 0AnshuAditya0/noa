@@ -35,11 +35,12 @@ async def sync_one(adapter, user_id: int, platform: str, handle: str, since: str
     else:
         solves = await adapter.fetch_solves(handle, None)
         daily = count_by_date(solves)
-    new = db.upsert_solves(user_id, platform, solves)
+    new = await asyncio.to_thread(db.upsert_solves, user_id, platform, solves)
     if daily:
-        db.upsert_daily(user_id, platform, daily)
+        await asyncio.to_thread(db.upsert_daily, user_id, platform, daily)
     if getattr(adapter, "AUTHORITATIVE_PROFILE_STATS", False):
-        stats = db.write_platform_stats(
+        stats = await asyncio.to_thread(
+            db.write_platform_stats,
             user_id, platform,
             total=profile.get("total_solved", 0) or 0,
             easy=profile.get("easy", 0) or 0,
@@ -49,11 +50,18 @@ async def sync_one(adapter, user_id: int, platform: str, handle: str, since: str
             max_rating=profile.get("max_rating"),
         )
     else:
-        stats = db.rebuild_platform_stats(user_id, platform, profile.get("rating"), profile.get("max_rating"))
+        stats = await asyncio.to_thread(
+            db.rebuild_platform_stats,
+            user_id,
+            platform,
+            profile.get("rating"),
+            profile.get("max_rating"),
+        )
     stats["new_solves"] = new
     import tzutil
 
-    db.upsert_snapshot(
+    await asyncio.to_thread(
+        db.upsert_snapshot,
         user_id, platform, tzutil.today_str(), stats["total_solved"],
         easy=stats.get("easy"), medium=stats.get("medium"), hard=stats.get("hard"),
     )
@@ -135,17 +143,22 @@ class VerifyView(discord.ui.View):
             await interaction.edit_original_response(content=None, embed=embed, view=self)
             self.message = interaction.message
             return
-        owner = db.handle_verified_by(self.platform, self.handle)
+        owner = await asyncio.to_thread(db.handle_verified_by, self.platform, self.handle)
         if owner is not None and owner != self.owner_id:
             await interaction.edit_original_response(
                 content="That handle was just verified by someone else.", embed=None, view=None
             )
             return
-        db.set_verified(self.owner_id, self.platform)
+        await asyncio.to_thread(db.set_verified, self.owner_id, self.platform)
         try:
             stats = await sync_one(adapter, self.owner_id, self.platform, self.handle)
         except PlatformError as exc:
-            db.mark_sync_failed(self.owner_id, self.platform, f"{type(exc).__name__}: {exc}")
+            await asyncio.to_thread(
+                db.mark_sync_failed,
+                self.owner_id,
+                self.platform,
+                f"{type(exc).__name__}: {exc}",
+            )
             await interaction.edit_original_response(
                 content=f"Verified, but the first sync failed: {exc}. Use `{self.prefix}sync` later.",
                 embed=None, view=None,
@@ -166,7 +179,7 @@ class Platforms(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._sync_cooldown: dict[int, float] = {}
-        db.init_db()
+
         self.platform_sync_loop.start()
 
     def cog_unload(self) -> None:
@@ -185,7 +198,7 @@ class Platforms(commands.Cog):
         if not handle:
             await ctx.send("Give a handle: `>link codeforces <handle>`.")
             return
-        existing = db.get_link(ctx.author.id, platform)
+        existing = await asyncio.to_thread(db.get_link, ctx.author.id, platform)
         if existing and existing.get("verified") and existing.get("handle", "").lower() == handle.lower():
             await ctx.send(f"`{handle}` is already linked and verified. Use `{ctx.prefix}sync` to refresh.")
             return
@@ -197,12 +210,12 @@ class Platforms(commands.Cog):
         if not profile.get("exists"):
             await ctx.send(f"Handle `{handle}` not found on {platform}. Check the spelling.")
             return
-        owner = db.handle_verified_by(platform, handle)
+        owner = await asyncio.to_thread(db.handle_verified_by, platform, handle)
         if owner is not None and owner != ctx.author.id:
             await ctx.send("That handle is already verified by someone else.")
             return
         token = f"noa-{secrets.token_hex(3)}"
-        db.create_pending_link(ctx.author.id, platform, handle, token)
+        await asyncio.to_thread(db.create_pending_link, ctx.author.id, platform, handle, token)
         field = getattr(adapter, "verification_field_label", "profile")
         embed = discord.Embed(title=f"Link {platform}: {handle}", color=discord.Color.blurple())
         embed.description = (
@@ -217,7 +230,7 @@ class Platforms(commands.Cog):
     async def unlink(self, ctx: commands.Context, platform: str) -> None:
         """Unlink a platform and drop its cached data. Usage: >unlink <platform>."""
         platform = platform.strip().lower()
-        if db.unlink_account(ctx.author.id, platform):
+        if await asyncio.to_thread(db.unlink_account, ctx.author.id, platform):
             await ctx.send(f"Unlinked `{platform}` and cleared its cached data.")
         else:
             await ctx.send(f"No linked `{platform}` account found. See `{ctx.prefix}accounts`.")
@@ -225,7 +238,7 @@ class Platforms(commands.Cog):
     @commands.command(name="accounts")
     async def accounts(self, ctx: commands.Context) -> None:
         """List your linked coding-platform accounts and their status."""
-        links = db.list_links(ctx.author.id)
+        links = await asyncio.to_thread(db.list_links, ctx.author.id)
         if not links:
             await ctx.send(f"No linked accounts. Start with `{ctx.prefix}link codeforces <handle>`.")
             return
@@ -233,7 +246,7 @@ class Platforms(commands.Cog):
         for link in links:
             platform, handle = link["platform"], link["handle"]
             status = "verified" if link["verified"] else "pending verification"
-            stats = db.get_platform_stats(ctx.author.id, platform)
+            stats = await asyncio.to_thread(db.get_platform_stats, ctx.author.id, platform)
             if stats:
                 value = (
                     f"{status} · rating {stats['rating'] or 'unrated'} · "
@@ -257,7 +270,11 @@ class Platforms(commands.Cog):
             wait = int((SYNC_COOLDOWN - (now - last) + 59) // 60)
             await ctx.send(f"Sync on cooldown. Try again in ~{max(wait, 1)} min.")
             return
-        links = [lnk for lnk in db.list_links(ctx.author.id) if lnk["verified"]]
+        links = [
+            lnk
+            for lnk in await asyncio.to_thread(db.list_links, ctx.author.id)
+            if lnk["verified"]
+        ]
         if not links:
             await ctx.send(f"No verified accounts. Link one first: `{ctx.prefix}link <platform> <handle>` ({', '.join(sorted(ADAPTERS))}).")
             return
@@ -268,7 +285,11 @@ class Platforms(commands.Cog):
             adapter = ADAPTERS.get(link["platform"])
             if adapter is None:
                 continue
-            stats = db.get_platform_stats(ctx.author.id, link["platform"])
+            stats = await asyncio.to_thread(
+                db.get_platform_stats,
+                ctx.author.id,
+                link["platform"],
+            )
             try:
                 result = await sync_one(
                     adapter, ctx.author.id, link["platform"], link["handle"],
@@ -279,7 +300,12 @@ class Platforms(commands.Cog):
                     f"(+{result['new_solves']} new), rating {result['rating'] or 'unrated'}"
                 )
             except PlatformError as exc:
-                db.mark_sync_failed(ctx.author.id, link["platform"], f"{type(exc).__name__}: {exc}")
+                await asyncio.to_thread(
+                    db.mark_sync_failed,
+                    ctx.author.id,
+                    link["platform"],
+                    f"{type(exc).__name__}: {exc}",
+                )
                 lines.append(f"**{link['platform']}: {link['handle']}** — sync failed ({exc}); kept last good data.")
         embed = discord.Embed(title="Sync complete", description="\n".join(lines), color=discord.Color.green())
         await status_msg.edit(content=None, embed=embed)
@@ -287,18 +313,27 @@ class Platforms(commands.Cog):
     @tasks.loop(hours=3)
     async def platform_sync_loop(self) -> None:
         """Background sync: one verified account at a time; a failure never stops the loop."""
-        for row in db.list_verified_links():
+        for row in await asyncio.to_thread(db.list_verified_links):
             adapter = ADAPTERS.get(row["platform"])
             if adapter is None:
                 continue
             try:
-                stats = db.get_platform_stats(row["user_id"], row["platform"])
+                stats = await asyncio.to_thread(
+                    db.get_platform_stats,
+                    row["user_id"],
+                    row["platform"],
+                )
                 await sync_one(
                     adapter, row["user_id"], row["platform"], row["handle"],
                     since=stats["last_synced"] if stats and stats.get("last_synced") else None,
                 )
             except Exception as exc:  # noqa: BLE001 - one bad account must not stop the loop
-                db.mark_sync_failed(row["user_id"], row["platform"], f"{type(exc).__name__}: {exc}")
+                await asyncio.to_thread(
+                    db.mark_sync_failed,
+                    row["user_id"],
+                    row["platform"],
+                    f"{type(exc).__name__}: {exc}",
+                )
                 logger.warning(
                     "Background sync failed: platform=%s user_id=%s error=%s: %s",
                     row["platform"], row["user_id"], type(exc).__name__, exc,
@@ -311,5 +346,5 @@ class Platforms(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
-    db.init_db()
+
     await bot.add_cog(Platforms(bot))

@@ -55,6 +55,7 @@ class NeedsConsentError(commands.CheckFailure):
 
 class NoaBot(commands.Bot):
     async def setup_hook(self) -> None:
+        await asyncio.to_thread(db.init_db)
         # Auto-load every cog in cogs/*.py (discord.py 2.x async pattern)
         cogs_dir = Path(__file__).parent / "cogs"
         for file in cogs_dir.glob("*.py"):
@@ -90,7 +91,7 @@ async def registration_gate(ctx: commands.Context) -> bool:
     if ctx.command.name in ("register", "help", "ping", "about"):
         return True
     try:
-        user = db.get_user(ctx.author.id)
+        user = await asyncio.to_thread(db.get_user, ctx.author.id)
     except Exception:
         return True  # fail open so a DB hiccup can't lock everyone out
     if user is None:
