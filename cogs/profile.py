@@ -1,8 +1,11 @@
 import asyncio
+import calendar
+import io
 import time as _time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import discord
+from PIL import Image, ImageDraw, ImageFont
 from discord.ext import commands
 
 import db
@@ -16,6 +19,14 @@ from platforms import ADAPTERS
 PAGE_SIZE = 10
 BOARD_TIMEOUT = 180
 PROFILE_CACHE_TTL = 60
+ACTIVITY_IMAGE_NAME = "noa-activity-heatmap.png"
+ACTIVITY_COLORS = (
+    (22, 27, 34),
+    (14, 68, 41),
+    (0, 109, 50),
+    (38, 166, 65),
+    (57, 211, 83),
+)
 
 # Fixed display list. Platforms without an adapter yet render as "coming soon";
 # registering a new adapter flips its line live with no profile code change.
@@ -197,6 +208,112 @@ def progress_bar(done: int, total: int, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def _six_months_before(day: date) -> date:
+    month_index = day.year * 12 + day.month - 1 - 6
+    year, month_zero = divmod(month_index, 12)
+    month = month_zero + 1
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def _activity_color(count: int) -> tuple[int, int, int]:
+    if count <= 0:
+        return ACTIVITY_COLORS[0]
+    if count <= 2:
+        return ACTIVITY_COLORS[1]
+    if count <= 5:
+        return ACTIVITY_COLORS[2]
+    if count <= 9:
+        return ACTIVITY_COLORS[3]
+    return ACTIVITY_COLORS[4]
+
+
+def render_activity_heatmap(
+    daily_counts: dict[str, int],
+    today: date | None = None,
+) -> bytes:
+    """Render a GitHub-style UTC daily activity grid for the last six months."""
+    today = today or datetime.now(timezone.utc).date()
+    start = _six_months_before(today)
+    grid_start = start - timedelta(days=start.weekday())
+    grid_end = today + timedelta(days=6 - today.weekday())
+    weeks = (grid_end - grid_start).days // 7 + 1
+
+    tile = 12
+    gap = 3
+    step = tile + gap
+    left = 38
+    top = 27
+    bottom = 25
+    right = 12
+    width = left + weeks * step - gap + right
+    height = top + 7 * step - gap + bottom
+    image = Image.new("RGB", (width, height), (13, 17, 23))
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default()
+
+    for row, label in ((0, "Mon"), (2, "Wed"), (4, "Fri")):
+        draw.text((2, top + row * step + 1), label, fill=(139, 148, 158), font=font)
+
+    for col in range(weeks):
+        week_start = grid_start + timedelta(days=col * 7)
+        if week_start.day <= 7 and week_start.month != (week_start - timedelta(days=7)).month:
+            draw.text(
+                (left + col * step, 6),
+                calendar.month_abbr[week_start.month],
+                fill=(139, 148, 158),
+                font=font,
+            )
+        for row in range(7):
+            cell_date = week_start + timedelta(days=row)
+            if cell_date < start or cell_date > today:
+                continue
+            count = daily_counts.get(cell_date.isoformat(), 0)
+            x = left + col * step
+            y = top + row * step
+            draw.rounded_rectangle(
+                (x, y, x + tile - 1, y + tile - 1),
+                radius=2,
+                fill=_activity_color(count),
+            )
+
+    legend_y = top + 7 * step - gap + 5
+    draw.text((left, legend_y), "Less", fill=(139, 148, 158), font=font)
+    legend_x = left + 31
+    for level, color in enumerate(ACTIVITY_COLORS):
+        x = legend_x + level * (tile + 3)
+        draw.rounded_rectangle(
+            (x, legend_y, x + tile - 1, legend_y + tile - 1),
+            radius=2,
+            fill=color,
+        )
+    draw.text(
+        (legend_x + len(ACTIVITY_COLORS) * (tile + 3), legend_y),
+        "More",
+        fill=(139, 148, 158),
+        font=font,
+    )
+
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def _activity_heatmap_for_user(user_id: int) -> tuple[bytes, int, int]:
+    today = datetime.now(timezone.utc).date()
+    start = _six_months_before(today)
+    counts = db.daily_sums(user_id, start.isoformat())
+    counts = {
+        day: count
+        for day, count in counts.items()
+        if start.isoformat() <= day <= today.isoformat()
+    }
+    return (
+        render_activity_heatmap(counts, today),
+        sum(count > 0 for count in counts.values()),
+        sum(counts.values()),
+    )
+
+
 def tier_color(week_rank: int | None) -> discord.Color:
     """Gold for top 3, silver for top 10, blue otherwise, grey when unranked."""
     if week_rank is None:
@@ -215,7 +332,7 @@ class Profile(commands.Cog):
     @commands.command(name="profile")
     @commands.cooldown(1, 15, commands.BucketType.user)
     async def profile(self, ctx: commands.Context, member: discord.Member | None = None) -> None:
-        """Tabbed Components V2 profile: Overview / Platforms / Roadmap."""
+        """Tabbed Components V2 profile: Overview / Platforms / Roadmap / Activity."""
         target = member or ctx.author
         if target.bot:
             await ctx.send("Bots don't have profiles.")
@@ -386,10 +503,15 @@ def _cached_profile_data(guild: discord.Guild | None, target_id: int, prefix: st
 
 
 class ProfileView(discord.ui.LayoutView):
-    """Components V2 profile with invoker-only Overview, Platforms, and Roadmap tabs."""
+    """Components V2 profile with invoker-only Overview, Platforms, Roadmap, and Activity tabs."""
 
-    TABS = ("overview", "platforms", "roadmap")
-    TAB_LABELS = {"overview": "Overview", "platforms": "Platforms", "roadmap": "Roadmap"}
+    TABS = ("overview", "platforms", "roadmap", "activity")
+    TAB_LABELS = {
+        "overview": "Overview",
+        "platforms": "Platforms",
+        "roadmap": "Roadmap",
+        "activity": "Activity",
+    }
 
     def __init__(
         self,
@@ -401,6 +523,8 @@ class ProfileView(discord.ui.LayoutView):
         data: dict,
         tab: str = "overview",
         avatar_url: str | None = None,
+        activity_image: bytes | None = None,
+        activity_summary: tuple[int, int] = (0, 0),
     ) -> None:
         super().__init__(timeout=BOARD_TIMEOUT)
         self.owner_id = owner_id
@@ -411,6 +535,8 @@ class ProfileView(discord.ui.LayoutView):
         self.data = data
         self.tab = tab if tab in self.TABS else "overview"
         self.avatar_url = avatar_url
+        self.activity_image = activity_image
+        self.activity_summary = activity_summary
         self.message: discord.Message | None = None
         self._build_layout()
 
@@ -452,6 +578,13 @@ class ProfileView(discord.ui.LayoutView):
                 + "\n".join(f"• {line}" for line in d["plat_lines"])
                 + f"\n\n**Last 7 days** · `{d['spark']}` ({d['spark_total']} solved)"
             )
+        if self.tab == "activity":
+            active_days, total = self.activity_summary
+            return (
+                "## Last 6 months\n"
+                f"**{active_days}** active days · **{total}** solves\n"
+                "Daily counts combine your verified coding platforms."
+            )
         return (
             f"## {d['path_title']}\n"
             f"`{_bar(d['pct'])}` **{d['pct']}%** · {d['done_n']}/{d['total']} items\n\n"
@@ -485,12 +618,23 @@ class ProfileView(discord.ui.LayoutView):
             )
             button.callback = self._make_tab_callback(key)
             buttons.append(button)
-        container = discord.ui.Container(
+        children = [
             header,
             discord.ui.Separator(),
             discord.ui.TextDisplay(self._tab_content()),
-            discord.ui.Separator(),
-            discord.ui.ActionRow(*buttons),
+        ]
+        if self.tab == "activity" and self.activity_image is not None:
+            children.append(
+                discord.ui.MediaGallery(
+                    discord.MediaGalleryItem(
+                        media=f"attachment://{ACTIVITY_IMAGE_NAME}",
+                        description="Daily coding activity over the last six months",
+                    )
+                )
+            )
+        children.extend((discord.ui.Separator(), discord.ui.ActionRow(*buttons)))
+        container = discord.ui.Container(
+            *children,
             accent_color=tier_color(self.data["week_rank"]),
         )
         self.add_item(container)
@@ -503,6 +647,18 @@ class ProfileView(discord.ui.LayoutView):
                 self.target_id,
                 self.prefix,
             )
+            activity_image = None
+            activity_summary = (0, 0)
+            attachments = []
+            if key == "activity":
+                activity_image, active_days, total = await asyncio.to_thread(
+                    _activity_heatmap_for_user,
+                    self.target_id,
+                )
+                activity_summary = (active_days, total)
+                attachments = [
+                    discord.File(io.BytesIO(activity_image), filename=ACTIVITY_IMAGE_NAME)
+                ]
             view = ProfileView(
                 self.owner_id,
                 self.prefix,
@@ -512,8 +668,10 @@ class ProfileView(discord.ui.LayoutView):
                 data,
                 key,
                 avatar_url=self.avatar_url,
+                activity_image=activity_image,
+                activity_summary=activity_summary,
             )
-            await interaction.response.edit_message(view=view)
+            await interaction.response.edit_message(view=view, attachments=attachments)
             view.message = interaction.message
 
         return show

@@ -87,7 +87,9 @@ def test_profile_is_components_v2_with_avatar_rank_and_tabs():
     assert "Acolyte" in _text(view)
     assert "points" in _text(view)
     assert "█" in _text(view) or "░" in _text(view)
-    assert [button.label for button in _buttons(view)] == ["Overview", "Platforms", "Roadmap"]
+    assert [button.label for button in _buttons(view)] == [
+        "Overview", "Platforms", "Roadmap", "Activity"
+    ]
     sections = [item for item in _walk_items(view) if isinstance(item, discord.ui.Section)]
     assert len(sections) == 1
     assert isinstance(sections[0].accessory, discord.ui.Thumbnail)
