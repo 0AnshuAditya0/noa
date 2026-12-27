@@ -13,7 +13,10 @@ def test_policy_version_format():
 
 def test_privacy_text_covers_required_topics():
     text = policy.PRIVACY_TEXT.lower()
-    for phrase in ("deleteme", "export", "sold", "codeforces", "leetcode", "atcoder", "bio", "streak"):
+    for phrase in (
+        "deleteme", "export", "sold", "codeforces", "leetcode", "atcoder",
+        "bio", "streak", "system-design lessons", "quiz answers and scores are not stored",
+    ):
         assert phrase in text, phrase
 
 
@@ -67,17 +70,21 @@ def test_min_age_check():
 def test_export_contains_only_own_data():
     db.create_user(12304, "mine", active_path="swe")
     db.mark_done(12304, "swe", "05.2")
+    db.mark_system_design_completed(12304, "scaling")
     db.create_pending_link(12304, "codeforces", "mine-handle", "t")
     db.create_user(12305, "theirs", active_path="swe")
     db.mark_done(12305, "swe", "05.3")
+    db.mark_system_design_completed(12305, "scaling")
     db.create_pending_link(12305, "codeforces", "theirs-handle", "t")
     data = db.export_user_data(12304)
     assert "users" in data and "progress" in data and "linked_accounts" in data
     assert {r["topic_id"] for r in data["progress"]} == {"05.2"}
+    assert {r["lesson_id"] for r in data["system_design_progress"]} == {"scaling"}
     assert {r["handle"] for r in data["linked_accounts"]} == {"mine-handle"}
     blob = json.dumps(data)
     assert "theirs-handle" not in blob
     assert "mine-handle" in blob
+    assert "theirs" not in json.dumps(data["system_design_progress"])
     for table, rows in data.items():
         for row in rows:
             assert row.get("user_id") == 12304, (table, row)

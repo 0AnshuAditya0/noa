@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-POLICY_VERSION = "2026-10-1"
+POLICY_VERSION = "2026-12-1"
 CONTACT = os.getenv("CONTACT", "")
 PRIVACY_URL = os.getenv("PRIVACY_URL", "")
 MIN_ACCOUNT_AGE_DAYS = int(os.getenv("MIN_ACCOUNT_AGE_DAYS", "0") or 0)
@@ -19,6 +19,7 @@ PRIVACY_TEXT = """Noa stores only what it needs to track your learning:
 
 • Your Discord ID and username, learning path, experience, weekly hours, goal and bio.
 • Which roadmap topics and DSA entries you marked done, and when.
+• Which system-design lessons and quizzes you completed, and when. Quiz answers and scores are not stored.
 • Linked coding accounts (platform + handle) and their synced public stats.
 • Daily activity used for streaks and leaderboards.
 

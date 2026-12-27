@@ -100,11 +100,12 @@ def _load_all_cogs(bot):
     import cogs.profile
     import cogs.roadmap
     import cogs.status
+    import cogs.system_design
 
     async def go():
         for mod in (cogs.account, cogs.admin, cogs.announce, cogs.dsa,
                     cogs.help, cogs.ping, cogs.platforms, cogs.privacy, cogs.profile,
-                    cogs.roadmap, cogs.status):
+                    cogs.roadmap, cogs.status, cogs.system_design):
             try:
                 await bot.add_cog(mod.__dict__[next(
                     k for k, v in mod.__dict__.items()

@@ -15,6 +15,7 @@ EXPECTED_USER_TABLES = {
     "platform_daily",
     "stats_snapshots",
     "dsa_learned",
+    "system_design_progress",
 }
 
 
@@ -52,6 +53,7 @@ def _populate(uid):
     assert db.upsert_daily(uid, "codeforces", [("2026-10-12", 1)]) == 1
     db.upsert_snapshot(uid, "codeforces", "2026-10-12", 1)
     assert db.mark_learned(uid, "pat.sliding-window") is True
+    assert db.mark_system_design_completed(uid, "scaling") is True
     # guild_settings has no user_id: it must be left alone.
     db.set_announce_channel(9001, 9002)
 

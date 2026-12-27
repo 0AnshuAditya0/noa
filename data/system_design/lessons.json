@@ -1,0 +1,157 @@
+[
+  {
+    "id": "scaling",
+    "title": "Scaling a service",
+    "lesson": "Scaling means increasing the capacity of a system as demand grows. Vertical scaling gives one machine more CPU or memory; horizontal scaling adds more machines. Horizontal scaling works best when application instances are stateless and can share work.",
+    "example": "A small API first moves to a larger machine. When traffic grows beyond that machine, run several identical API instances behind a load balancer and store sessions in a shared database or cache.",
+    "tradeoff_question": "Would you scale the current server up or add more instances first? What limit or failure risk drives your choice?",
+    "roadmap_refs": [
+      {"path_id": "swe", "topic_id": "12.1"},
+      {"path_id": "backend", "topic_id": "10.1"}
+    ],
+    "quiz": [
+      {
+        "question": "What is horizontal scaling?",
+        "choices": ["Adding more instances", "Upgrading one machine", "Reducing stored data"],
+        "answer_index": 0,
+        "explanation": "Horizontal scaling adds instances that share incoming work."
+      },
+      {
+        "question": "What makes app instances easier to scale horizontally?",
+        "choices": ["Each keeps local sessions", "Instances are stateless", "All traffic uses one process"],
+        "answer_index": 1,
+        "explanation": "Stateless instances can handle any request without relying on local session state."
+      },
+      {
+        "question": "What is a common cost of horizontal scaling?",
+        "choices": ["More coordination and operations", "No network traffic", "A single-machine limit"],
+        "answer_index": 0,
+        "explanation": "More instances improve capacity and resilience but add deployment, networking, and coordination work."
+      }
+    ]
+  },
+  {
+    "id": "load-balancing",
+    "title": "Load balancing",
+    "lesson": "A load balancer routes requests across healthy service instances. It can spread traffic with round-robin or choose a lightly loaded instance. Health checks keep failed instances out of rotation; routing policy affects latency, resilience, and session behavior.",
+    "example": "A reverse proxy checks three API instances and sends each new request to the healthy instance with the fewest active requests.",
+    "tradeoff_question": "Would you use sticky sessions or make the service stateless? What simpler behavior might sticky sessions cost you during failover?",
+    "roadmap_refs": [
+      {"path_id": "dev", "topic_id": "03.4"},
+      {"path_id": "backend", "topic_id": "10.1"}
+    ],
+    "quiz": [
+      {
+        "question": "Why use health checks?",
+        "choices": ["Route around failed instances", "Increase database storage", "Encrypt cached values"],
+        "answer_index": 0,
+        "explanation": "Health checks let the balancer stop routing new work to an unhealthy instance."
+      },
+      {
+        "question": "What does round-robin routing do?",
+        "choices": ["Sends requests in rotation", "Always picks the slowest server", "Keeps every user on one server"],
+        "answer_index": 0,
+        "explanation": "Round-robin distributes successive requests across the available instances."
+      },
+      {
+        "question": "What is a drawback of sticky sessions?",
+        "choices": ["Failover can lose local session state", "It removes the need for instances", "It guarantees equal request cost"],
+        "answer_index": 0,
+        "explanation": "A user tied to one instance may lose session continuity if that instance fails."
+      }
+    ]
+  },
+  {
+    "id": "caching",
+    "title": "Caching",
+    "lesson": "A cache keeps reusable data closer to the caller so repeated reads avoid slower work. In cache-aside, the application checks the cache, reads from the source on a miss, then stores the result with an expiry. Invalidation and stale data need explicit handling.",
+    "example": "A product page checks Redis for a product by ID. On a miss it reads the database, stores the result for a short TTL, and returns it.",
+    "tradeoff_question": "How stale can this data safely be? Would a short TTL, explicit invalidation, or no cache be the best fit?",
+    "roadmap_refs": [
+      {"path_id": "backend", "topic_id": "06.1"},
+      {"path_id": "swe", "topic_id": "12.2"}
+    ],
+    "quiz": [
+      {
+        "question": "In cache-aside, what happens on a cache miss?",
+        "choices": ["Read the source, then populate cache", "Return an empty result", "Delete the source database"],
+        "answer_index": 0,
+        "explanation": "The application fetches from the source and commonly writes that result into the cache."
+      },
+      {
+        "question": "What does a TTL help limit?",
+        "choices": ["How long an entry stays cached", "How many database columns exist", "How many servers can start"],
+        "answer_index": 0,
+        "explanation": "A time-to-live expires old cache entries after a chosen duration."
+      },
+      {
+        "question": "What is a central caching trade-off?",
+        "choices": ["Lower read latency versus stale data", "More writes versus no storage", "Higher CPU versus guaranteed freshness"],
+        "answer_index": 0,
+        "explanation": "Cached reads can be faster, but cached values may lag behind the source."
+      }
+    ]
+  },
+  {
+    "id": "database-indexing",
+    "title": "Database indexing",
+    "lesson": "An index is an auxiliary structure that helps a database find rows without scanning the whole table. Index columns used often in filters, joins, or ordering, and inspect query plans. Indexes consume storage and make inserts, updates, and deletes more expensive.",
+    "example": "If a query filters events by user_id and sorts by created_at, a composite index on (user_id, created_at) can support that access pattern.",
+    "tradeoff_question": "Which slow query justifies a new index, and how much write overhead or storage is acceptable for it?",
+    "roadmap_refs": [
+      {"path_id": "backend", "topic_id": "03.3"},
+      {"path_id": "swe", "topic_id": "10.3"}
+    ],
+    "quiz": [
+      {
+        "question": "What work can an index reduce?",
+        "choices": ["Scanning every table row", "Checking user permissions", "Sending a response"],
+        "answer_index": 0,
+        "explanation": "A suitable index can locate matching rows without a full table scan."
+      },
+      {
+        "question": "Why can a composite index on (user_id, created_at) help?",
+        "choices": ["It can match filtering by user and ordering by time", "It compresses every row", "It removes transaction locks"],
+        "answer_index": 0,
+        "explanation": "The index order supports queries that constrain the leading user_id column and then use created_at."
+      },
+      {
+        "question": "What is a common cost of adding indexes?",
+        "choices": ["More storage and slower writes", "Less query planning", "More stale cache entries"],
+        "answer_index": 0,
+        "explanation": "The database must store and maintain each index as rows change."
+      }
+    ]
+  },
+  {
+    "id": "message-queues",
+    "title": "Message queues",
+    "lesson": "A queue lets a producer hand work to a consumer for later processing. This decouples request handling from slower tasks and can absorb bursts. Delivery may be retried, so consumers should be idempotent; queued work also introduces delay and operational complexity.",
+    "example": "An order API commits an order and publishes an event. A worker later sends the receipt email, retrying temporary mail-service failures.",
+    "tradeoff_question": "Should the user wait for this work to finish, or is eventual completion acceptable? What happens if a message is delivered twice?",
+    "roadmap_refs": [
+      {"path_id": "backend", "topic_id": "11.1"},
+      {"path_id": "swe", "topic_id": "12.2"}
+    ],
+    "quiz": [
+      {
+        "question": "What is a queue useful for?",
+        "choices": ["Decoupling producers from slower workers", "Making every task synchronous", "Replacing all databases"],
+        "answer_index": 0,
+        "explanation": "A producer can enqueue work while a consumer processes it independently."
+      },
+      {
+        "question": "Why should a queue consumer be idempotent?",
+        "choices": ["A message may be delivered more than once", "Queues never retry", "Messages are always ordered globally"],
+        "answer_index": 0,
+        "explanation": "Retries and at-least-once delivery can repeat work, so repeating a message should not duplicate its effect."
+      },
+      {
+        "question": "What trade-off do asynchronous jobs introduce?",
+        "choices": ["Eventual completion and more operations", "Instant results with no monitoring", "No retries or failures"],
+        "answer_index": 0,
+        "explanation": "Queues can improve responsiveness and absorb bursts, but work may complete later and needs monitoring."
+      }
+    ]
+  }
+]

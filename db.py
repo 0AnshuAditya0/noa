@@ -232,6 +232,16 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS system_design_progress (
+                user_id INTEGER NOT NULL,
+                lesson_id TEXT NOT NULL,
+                completed_at TEXT NOT NULL,
+                UNIQUE (user_id, lesson_id)
+            )
+            """
+        )
         cols = [row[1] for row in conn.execute("PRAGMA table_info(platform_stats)")]
         if "sync_ok" not in cols:
             conn.execute("ALTER TABLE platform_stats ADD COLUMN sync_ok INTEGER NOT NULL DEFAULT 1")
@@ -969,6 +979,28 @@ def learned_ids(user_id: int) -> set[str]:
         return {row[0] for row in cur.fetchall()}
 
 
+def mark_system_design_completed(user_id: int, lesson_id: str) -> bool:
+    """Mark one system-design lesson complete; return True only for a new mark."""
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO system_design_progress (user_id, lesson_id, completed_at)
+            VALUES (?, ?, ?)
+            """,
+            (user_id, lesson_id, _now()),
+        )
+        return cur.rowcount == 1
+
+
+def system_design_completed_ids(user_id: int) -> set[str]:
+    with _connect() as conn:
+        cur = conn.execute(
+            "SELECT lesson_id FROM system_design_progress WHERE user_id = ?",
+            (user_id,),
+        )
+        return {row[0] for row in cur.fetchall()}
+
+
 # ---- Privacy + admin. Additive only. ----
 
 USER_TABLES = (
@@ -981,6 +1013,7 @@ USER_TABLES = (
     "platform_daily",
     "stats_snapshots",
     "dsa_learned",
+    "system_design_progress",
 )
 
 
