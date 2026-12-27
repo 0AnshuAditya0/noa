@@ -1,7 +1,6 @@
+import asyncio
 import time as _time
 from datetime import datetime, timedelta, timezone
-
-import asyncio
 
 import discord
 from discord.ext import commands
@@ -216,7 +215,7 @@ class Profile(commands.Cog):
     @commands.command(name="profile")
     @commands.cooldown(1, 15, commands.BucketType.user)
     async def profile(self, ctx: commands.Context, member: discord.Member | None = None) -> None:
-        """Tabbed learning profile: Overview / Platforms / Roadmap / DSA."""
+        """Tabbed Components V2 profile: Overview / Platforms / Roadmap."""
         target = member or ctx.author
         if target.bot:
             await ctx.send("Bots don't have profiles.")
@@ -224,17 +223,22 @@ class Profile(commands.Cog):
         if await asyncio.to_thread(db.get_user, target.id) is None:
             await ctx.send(f"{target.display_name} isn't registered yet.")
             return
-        view = await asyncio.to_thread(
-            ProfileView,
+        data = await asyncio.to_thread(
+            _cached_profile_data,
+            ctx.guild,
+            target.id,
+            ctx.prefix,
+        )
+        view = ProfileView(
             ctx.author.id,
             ctx.prefix,
             ctx.guild,
             target.id,
             target.display_name,
+            data,
             avatar_url=target.display_avatar.url,
         )
-        embed = await asyncio.to_thread(view.render)
-        msg = await ctx.send(embed=embed, view=view)
+        msg = await ctx.send(view=view)
         view.message = msg
 
     @commands.group(name="leaderboard", invoke_without_command=True)
@@ -321,6 +325,10 @@ def _compute_profile_data(guild: discord.Guild | None, target_id: int, prefix: s
         path_title, done_n, total, pct = str(pid or "—"), 0, 0, 0
     rcur, rlong = db.get_streaks(target_id)
     totals = db.platform_totals(target_id)
+    lifetime_points = db.lifetime_points(target_id)
+    rank_name, next_rank, points_into_rank, points_to_next = points.progress_to_next(lifetime_points)
+    rank_span = points_into_rank + points_to_next
+    rank_pct = round(points_into_rank / rank_span * 100) if rank_span else 100
     ccur, clong = db.coding_streak(target_id)
     plat_lines = [_platform_line(target_id, plat, label, prefix) for plat, label in KNOWN_PLATFORMS]
     plat_lines.append(
@@ -356,6 +364,9 @@ def _compute_profile_data(guild: discord.Guild | None, target_id: int, prefix: s
     return {
         "user": user, "path_title": path_title, "done_n": done_n, "total": total, "pct": pct,
         "rcur": rcur, "rlong": rlong, "totals": totals, "ccur": ccur, "clong": clong,
+        "lifetime_points": lifetime_points, "rank_name": rank_name, "next_rank": next_rank,
+        "points_into_rank": points_into_rank, "points_to_next": points_to_next,
+        "rank_pct": rank_pct,
         "plat_lines": plat_lines, "dsa_total": dsa_total, "dsa_learned": len(learned),
         "dsa_cats": dsa_cats, "week_solved": week_solved, "week_rank": week_rank,
         "spark": _spark(spark_vals), "spark_total": sum(spark_vals),
@@ -374,130 +385,158 @@ def _cached_profile_data(guild: discord.Guild | None, target_id: int, prefix: st
     return data
 
 
-class ProfileView(discord.ui.View):
-    """Tabbed profile: Overview / Platforms / Roadmap / DSA. Invoker-only."""
+class ProfileView(discord.ui.LayoutView):
+    """Components V2 profile with invoker-only Overview, Platforms, and Roadmap tabs."""
 
-    TABS = ("overview", "platforms", "roadmap", "dsa")
-    TAB_LABELS = {"overview": "Overview", "platforms": "Platforms", "roadmap": "Roadmap", "dsa": "DSA"}
+    TABS = ("overview", "platforms", "roadmap")
+    TAB_LABELS = {"overview": "Overview", "platforms": "Platforms", "roadmap": "Roadmap"}
 
-    def __init__(self, owner_id: int, prefix: str, guild: discord.Guild | None,
-                 target_id: int, display_name: str, tab: str = "overview",
-                 avatar_url: str | None = None) -> None:
+    def __init__(
+        self,
+        owner_id: int,
+        prefix: str,
+        guild: discord.Guild | None,
+        target_id: int,
+        display_name: str,
+        data: dict,
+        tab: str = "overview",
+        avatar_url: str | None = None,
+    ) -> None:
         super().__init__(timeout=BOARD_TIMEOUT)
         self.owner_id = owner_id
         self.prefix = prefix
         self.guild = guild
         self.target_id = target_id
         self.display_name = display_name
+        self.data = data
         self.tab = tab if tab in self.TABS else "overview"
         self.avatar_url = avatar_url
         self.message: discord.Message | None = None
+        self._build_layout()
+
+    def _tab_content(self) -> str:
+        d = self.data
+        user = d["user"]
+        if self.tab == "overview":
+            weekly_rank = f"#{d['week_rank']} this week" if d["week_rank"] else "Unranked this week"
+            if d["next_rank"]:
+                rank_progress = (
+                    f"{d['rank_pct']}% to **{emojis.rank_emoji(d['next_rank'])} "
+                    f"{d['next_rank']}** · {d['points_to_next']} points remaining"
+                )
+            else:
+                rank_progress = "Maximum rank reached"
+            top_badges = _badge_list(d["totals"]["total"], d["clong"], d["week_rank"])[:3]
+            badges = " · ".join(top_badges) if top_badges else "No badges yet — solve to earn!"
+            rank_bar = progress_bar(
+                d["points_into_rank"] if d["next_rank"] else 1,
+                d["points_into_rank"] + d["points_to_next"] if d["next_rank"] else 1,
+            )
+            return (
+                f"## {emojis.rank_emoji(d['rank_name'])} {d['rank_name']} · "
+                f"{d['lifetime_points']} points\n"
+                f"`{rank_bar}` "
+                f"{rank_progress}\n\n"
+                f"**{weekly_rank}** · {d['week_solved']} solved this week\n"
+                f"**Coding streak** · {emojis.STREAK} {d['ccur']}d "
+                f"(longest {d['clong']}d)\n"
+                f"**Roadmap** · {progress_bar(d['done_n'], d['total'])} "
+                f"{d['pct']}% ({d['done_n']}/{d['total']})\n"
+                f"**DSA learned** · {progress_bar(d['dsa_learned'], d['dsa_total'])} "
+                f"{d['dsa_learned']}/{d['dsa_total']}\n\n"
+                f"**Badges** · {badges}"
+            )
+        if self.tab == "platforms":
+            return (
+                "## Coding platforms\n"
+                + "\n".join(f"• {line}" for line in d["plat_lines"])
+                + f"\n\n**Last 7 days** · `{d['spark']}` ({d['spark_total']} solved)"
+            )
+        return (
+            f"## {d['path_title']}\n"
+            f"`{_bar(d['pct'])}` **{d['pct']}%** · {d['done_n']}/{d['total']} items\n\n"
+            f"**Experience** · {user.get('experience_level') or '—'}\n"
+            f"**Hours per week** · {user.get('weekly_hours') or '—'}\n"
+            f"**Goal** · {user.get('goal') or '—'}\n"
+            f"**Registered** · {str(user.get('registered_at', '—'))[:10]}\n"
+            f"**Roadmap streak** · {emojis.STREAK} {d['rcur']}d current · {d['rlong']}d longest"
+        )
+
+    def _build_layout(self) -> None:
+        header_text = discord.ui.TextDisplay(
+            f"# {self.display_name}\n{self.data['user'].get('bio') or 'No bio yet.'}"
+        )
+        if self.avatar_url:
+            header = discord.ui.Section(
+                header_text,
+                accessory=discord.ui.Thumbnail(
+                    media=self.avatar_url,
+                    description=f"{self.display_name}'s avatar",
+                ),
+            )
+        else:
+            header = header_text
+        buttons = []
         for key in self.TABS:
-            btn = discord.ui.Button(
-                label=self.TAB_LABELS[key], style=discord.ButtonStyle.secondary,
+            button = discord.ui.Button(
+                label=self.TAB_LABELS[key],
+                style=discord.ButtonStyle.primary if key == self.tab else discord.ButtonStyle.secondary,
                 disabled=(key == self.tab),
             )
-            btn.callback = self._make_tab_cb(key)
-            self.add_item(btn)
+            button.callback = self._make_tab_callback(key)
+            buttons.append(button)
+        container = discord.ui.Container(
+            header,
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(self._tab_content()),
+            discord.ui.Separator(),
+            discord.ui.ActionRow(*buttons),
+            accent_color=tier_color(self.data["week_rank"]),
+        )
+        self.add_item(container)
 
-    def _make_tab_cb(self, key: str):
-        async def go(interaction: discord.Interaction) -> None:
-            view = await asyncio.to_thread(
-                ProfileView,
+    def _make_tab_callback(self, key: str):
+        async def show(interaction: discord.Interaction) -> None:
+            data = await asyncio.to_thread(
+                _cached_profile_data,
+                self.guild,
+                self.target_id,
+                self.prefix,
+            )
+            view = ProfileView(
                 self.owner_id,
                 self.prefix,
                 self.guild,
                 self.target_id,
                 self.display_name,
+                data,
                 key,
                 avatar_url=self.avatar_url,
             )
-            embed = await asyncio.to_thread(view.render)
-            await interaction.response.edit_message(embed=embed, view=view)
+            await interaction.response.edit_message(view=view)
             view.message = interaction.message
-        return go
+
+        return show
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
-            try:
-                await interaction.response.send_message("This isn't your menu.", ephemeral=True)
-            except discord.HTTPException:
-                pass
+            await interaction.response.send_message("This isn't your menu.", ephemeral=True)
             return False
         return True
 
     async def on_timeout(self) -> None:
-        for child in self.children:
-            child.disabled = True
+        def disable_buttons(items) -> None:
+            for item in items:
+                if isinstance(item, discord.ui.Button):
+                    item.disabled = True
+                disable_buttons(getattr(item, "children", ()))
+
+        disable_buttons(self.children)
         if self.message is not None:
             try:
                 await self.message.edit(view=self)
             except discord.HTTPException:
                 pass
-
-    def render(self) -> discord.Embed:
-        d = _cached_profile_data(self.guild, self.target_id, self.prefix)
-        user = d["user"]
-        embed = discord.Embed(
-            title=f"{self.display_name}'s profile — {self.TAB_LABELS[self.tab]}",
-            color=tier_color(d["week_rank"]),
-        )
-        if self.avatar_url:
-            embed.set_thumbnail(url=self.avatar_url)
-        if self.tab == "overview":
-            rank = f"#{d['week_rank']} this week" if d["week_rank"] else "unranked"
-            embed.description = f"**{self.display_name}**\n{user.get('bio') or 'No bio yet.'}"
-            embed.add_field(
-                name="This week",
-                value=f"{rank} · {d['week_solved']} solved",
-                inline=False,
-            )
-            embed.add_field(
-                name="Coding streak",
-                value=f"{emojis.STREAK} {d['ccur']}d (longest {d['clong']}d)",
-                inline=False,
-            )
-            embed.add_field(
-                name="Roadmap",
-                value=f"{progress_bar(d['done_n'], d['total'])} {d['pct']}% ({d['done_n']}/{d['total']})",
-                inline=False,
-            )
-            embed.add_field(
-                name="DSA",
-                value=f"{progress_bar(d['dsa_learned'], d['dsa_total'])} {d['dsa_learned']}/{d['dsa_total']}",
-                inline=False,
-            )
-            top_badges = _badge_list(d["totals"]["total"], d["clong"], d["week_rank"])[:3]
-            embed.add_field(
-                name="Badges",
-                value=" · ".join(top_badges) if top_badges else "No badges yet — solve to earn!",
-                inline=False,
-            )
-        elif self.tab == "platforms":
-            embed.add_field(name="Coding Platforms", value="\n".join(d["plat_lines"])[:1024], inline=False)
-            embed.add_field(name="All-time solved", value=str(d["totals"]["total"]), inline=True)
-            embed.add_field(name="Last 7 days", value=f"`{d['spark']}` ({d['spark_total']} solved)", inline=False)
-        elif self.tab == "roadmap":
-            embed.add_field(
-                name="Active path",
-                value=f"{d['path_title']}\n`{_bar(d['pct'])}` {d['pct']}% ({d['done_n']}/{d['total']})",
-                inline=False,
-            )
-            embed.add_field(name="Experience", value=str(user.get("experience_level") or "—"), inline=True)
-            embed.add_field(name="Hours/week", value=str(user.get("weekly_hours") or "—"), inline=True)
-            embed.add_field(name="Goal", value=str(user.get("goal") or "—"), inline=False)
-            embed.add_field(name="Registered", value=str(user.get("registered_at", "—"))[:10], inline=True)
-            embed.add_field(name="Items completed", value=str(d["done_n"]), inline=True)
-            embed.add_field(name="Roadmap streak", value=f"{emojis.STREAK} {d['rcur']}d current · {d['rlong']}d longest", inline=False)
-        else:
-            embed.add_field(
-                name="DSA library",
-                value=f"{d['dsa_learned']}/{d['dsa_total']} learned",
-                inline=False,
-            )
-            for i in range(0, len(d["dsa_cats"]), 2):
-                embed.add_field(name="Categories", value="\n".join(d["dsa_cats"][i:i + 2])[:1024], inline=False)
-        return embed
 
 
 class LeaderboardView(discord.ui.View):

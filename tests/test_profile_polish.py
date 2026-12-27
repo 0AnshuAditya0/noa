@@ -1,4 +1,8 @@
-"""Profile polish: progress bars, rank tiers, avatar, compact overview."""
+"""Profile Components V2 layout, tab content, and interaction ownership."""
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import discord
 import pytest
 
@@ -7,6 +11,7 @@ from cogs.profile import (
     _PROFILE_CACHE,
     KNOWN_PLATFORMS,
     ProfileView,
+    _cached_profile_data,
     progress_bar,
     tier_color,
 )
@@ -17,6 +22,37 @@ def _clear_profile_cache():
     _PROFILE_CACHE.clear()
     yield
     _PROFILE_CACHE.clear()
+
+
+def _walk_items(view):
+    def walk(item):
+        yield item
+        for child in getattr(item, "children", ()):
+            yield from walk(child)
+    for item in view.children:
+        yield from walk(item)
+
+
+def _text(view):
+    return "\n".join(
+        item.content for item in _walk_items(view)
+        if isinstance(item, discord.ui.TextDisplay)
+    )
+
+
+def _buttons(view):
+    return [
+        item for item in _walk_items(view)
+        if isinstance(item, discord.ui.Button)
+    ]
+
+
+def _view(uid=81, bio="Hi", tab="overview", avatar_url="https://cdn.example/a.png"):
+    db.create_user(uid, f"u{uid}", active_path="swe")
+    if bio is not None:
+        db.update_user(uid, bio=bio)
+    data = _cached_profile_data(None, uid, ">")
+    return ProfileView(uid, ">", None, uid, f"user{uid}", data, tab, avatar_url)
 
 
 def test_progress_bar_edges():
@@ -39,63 +75,82 @@ def test_tier_colors():
     assert tier_color(500) == discord.Color.blurple()
 
 
-def _render_overview(uid=81, bio="Hi"):
-    db.create_user(uid, f"u{uid}", active_path="swe")
-    if bio is not None:
-        db.update_user(uid, bio=bio)
-    view = ProfileView(uid, ">", None, uid, f"user{uid}", avatar_url="https://cdn.example/a.png")
-    return view.render()
+def test_profile_is_components_v2_with_avatar_rank_and_tabs():
+    view = _view()
+    assert isinstance(view, discord.ui.LayoutView)
+    assert view.has_components_v2()
+    assert len(view.to_components()) == 1
+    assert len(view.children) == 1
+    assert isinstance(view.children[0], discord.ui.Container)
+    assert "Hi" in _text(view)
+    assert "user81" in _text(view)
+    assert "Acolyte" in _text(view)
+    assert "points" in _text(view)
+    assert "█" in _text(view) or "░" in _text(view)
+    assert [button.label for button in _buttons(view)] == ["Overview", "Platforms", "Roadmap"]
+    sections = [item for item in _walk_items(view) if isinstance(item, discord.ui.Section)]
+    assert len(sections) == 1
+    assert isinstance(sections[0].accessory, discord.ui.Thumbnail)
+    assert sections[0].accessory.media.url == "https://cdn.example/a.png"
 
 
-def test_overview_compact_and_shows_bio():
-    embed = _render_overview()
-    assert "Hi" in (embed.description or "")
-    assert "user81" in (embed.description or "")
-    lines = (embed.description or "").splitlines()
-    lines += [line for f in embed.fields for line in f.value.splitlines()]
-    assert len(lines) <= 10, lines
-    names = [f.name for f in embed.fields]
-    assert names == ["This week", "Coding streak", "Roadmap", "DSA", "Badges"]
+def test_rank_progress_uses_existing_points_and_rank_thresholds():
+    db.create_user(82, "rank-user")
+    db.create_pending_link(82, "codeforces", "rank-user", "t")
+    db.set_verified(82, "codeforces")
+    db.write_platform_stats(82, "codeforces", 30, 0, 0, 30)
+    data = _cached_profile_data(None, 82, ">")
+    view = ProfileView(82, ">", None, 82, "rank-user", data)
+    content = _text(view)
+    assert "Sentinel" in content
+    assert "300 points" in content
+    assert "Warden" in content
+    assert "300 points remaining" in content
 
 
-def test_overview_uses_bars_and_caps_badges():
-    db.create_user(82, "u82", active_path="swe")
-    view = ProfileView(82, ">", None, 82, "user82")
-    embed = view.render()
-    by_name = {f.name: f.value for f in embed.fields}
-    assert "█" in by_name["Roadmap"] or "░" in by_name["Roadmap"]
-    assert "█" in by_name["DSA"] or "░" in by_name["DSA"]
-    assert by_name["Badges"].count("·") <= 2  # at most 3 badges
-
-
-def test_thumbnail_and_grey_when_unranked():
-    embed = _render_overview()
-    assert embed.thumbnail.url == "https://cdn.example/a.png"
-    assert embed.color == discord.Color.dark_grey()
-
-
-def test_platforms_tab_keeps_all_states():
+def test_platforms_tab_keeps_existing_link_states_and_stats():
     from platforms import ADAPTERS
 
     db.create_user(83, "u83", active_path="swe")
     db.create_pending_link(83, "codeforces", "h83", "t")
-    view = ProfileView(83, ">", None, 83, "user83", tab="platforms")
-    embed = view.render()
-    field = next(f for f in embed.fields if f.name == "Coding Platforms")
-    assert "linked, not verified yet" in field.value
-    assert "Total:" in field.value
+    data = _cached_profile_data(None, 83, ">")
+    view = ProfileView(83, ">", None, 83, "user83", data, tab="platforms")
+    content = _text(view)
+    assert "linked, not verified yet" in content
+    assert "Total:" in content
     without_adapter = [label for plat, label in KNOWN_PLATFORMS if plat not in ADAPTERS]
     for label in without_adapter:
-        assert "coming soon" in field.value
+        assert "coming soon" in content
 
 
-def test_roadmap_and_dsa_tabs_keep_info():
-    db.create_user(84, "u84", active_path="swe")
+def test_roadmap_tab_preserves_progress_and_profile_details():
+    db.create_user(84, "u84", active_path="swe", experience_level="beginner")
     db.mark_done(84, "swe", "05.2")
-    db.mark_learned(84, "pat.sliding-window")
-    roadmap = ProfileView(84, ">", None, 84, "user84", tab="roadmap").render()
-    names = [f.name for f in roadmap.fields]
-    assert names == ["Active path", "Experience", "Hours/week", "Goal", "Registered",
-                     "Items completed", "Roadmap streak"]
-    dsa = ProfileView(84, ">", None, 84, "user84", tab="dsa").render()
-    assert "1/" in dsa.fields[0].value  # learned count kept
+    data = _cached_profile_data(None, 84, ">")
+    view = ProfileView(84, ">", None, 84, "user84", data, tab="roadmap")
+    content = _text(view)
+    assert "Software Engineering" in content
+    assert "1/" in content
+    assert "beginner" in content
+    assert "Roadmap streak" in content
+
+
+def test_only_invoker_can_use_tabs_and_owner_can_switch():
+    view = _view(85)
+    denied_response = SimpleNamespace(send_message=AsyncMock())
+    denied = SimpleNamespace(user=SimpleNamespace(id=999), response=denied_response)
+    assert asyncio.run(view.interaction_check(denied)) is False
+    denied_response.send_message.assert_awaited_once_with("This isn't your menu.", ephemeral=True)
+
+    response = SimpleNamespace(edit_message=AsyncMock())
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=85),
+        response=response,
+        message=SimpleNamespace(),
+    )
+    platforms_button = next(button for button in _buttons(view) if button.label == "Platforms")
+    asyncio.run(platforms_button.callback(interaction))
+    response.edit_message.assert_awaited_once()
+    switched_view = response.edit_message.await_args.kwargs["view"]
+    assert isinstance(switched_view, discord.ui.LayoutView)
+    assert switched_view.tab == "platforms"
