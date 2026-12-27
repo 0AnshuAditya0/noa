@@ -53,6 +53,10 @@ class NeedsConsentError(commands.CheckFailure):
     """Raised when a registered user must (re-)accept the privacy policy."""
 
 
+class DatabaseUnavailableError(commands.CheckFailure):
+    """Raised when the registration gate cannot verify account/consent state."""
+
+
 class NoaBot(commands.Bot):
     async def setup_hook(self) -> None:
         await asyncio.to_thread(db.init_db)
@@ -92,8 +96,9 @@ async def registration_gate(ctx: commands.Context) -> bool:
         return True
     try:
         user = await asyncio.to_thread(db.get_user, ctx.author.id)
-    except Exception:
-        return True  # fail open so a DB hiccup can't lock everyone out
+    except Exception as exc:
+        logger.exception("Registration/consent check failed for user_id=%s", ctx.author.id)
+        raise DatabaseUnavailableError() from exc
     if user is None:
         raise UnregisteredError()
     names = {ctx.command.name}
@@ -133,6 +138,9 @@ async def on_command_error(ctx: commands.Context, error: commands.CommandError) 
             await ctx.send(embed=embed)
         except discord.HTTPException:
             pass
+        return
+    if isinstance(error, DatabaseUnavailableError):
+        await ctx.send("Database temporarily unavailable. Please try again later.")
         return
     if isinstance(error, commands.MissingRequiredArgument):
         await ctx.send(
