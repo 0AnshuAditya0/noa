@@ -94,6 +94,36 @@ def test_profile_is_components_v2_with_avatar_rank_and_tabs():
     assert sections[0].accessory.media.url == "https://cdn.example/a.png"
 
 
+def test_overview_keeps_compact_progress_and_caps_badges():
+    db.create_user(86, "u86", active_path="swe")
+    db.mark_done(86, "swe", "05.2")
+    db.mark_learned(86, "pat.sliding-window")
+    data = _cached_profile_data(None, 86, ">")
+    data["totals"]["total"] = 1000
+    data["clong"] = 100
+    data["week_rank"] = 1
+    view = ProfileView(86, ">", None, 86, "u86", data)
+    body = next(
+        item.content for item in _walk_items(view)
+        if isinstance(item, discord.ui.TextDisplay) and "**Roadmap**" in item.content
+    )
+    lines = body.splitlines()
+    assert len(lines) <= 10
+    roadmap_line = next(line for line in lines if "**Roadmap**" in line)
+    dsa_line = next(line for line in lines if "**DSA learned**" in line)
+    badge_line = next(line for line in lines if "**Badges**" in line)
+    assert "█" in roadmap_line or "░" in roadmap_line
+    assert "█" in dsa_line or "░" in dsa_line
+    assert "1/80" in dsa_line
+    badges = badge_line.split(" · ", 1)[1]
+    assert badges.count(" · ") <= 2
+
+
+def test_unranked_profile_container_uses_grey_accent():
+    view = _view(87)
+    assert int(view.children[0].accent_color) == int(tier_color(None))
+
+
 def test_rank_progress_uses_existing_points_and_rank_thresholds():
     db.create_user(82, "rank-user")
     db.create_pending_link(82, "codeforces", "rank-user", "t")
